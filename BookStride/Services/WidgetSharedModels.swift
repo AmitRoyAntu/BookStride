@@ -7,6 +7,9 @@
 //
 
 import Foundation
+#if os(macOS)
+import Security
+#endif
 
 public enum WidgetSessionState: String, Codable {
     case idle = "Idle"
@@ -127,9 +130,93 @@ public enum AppGroupConfig {
     public static let widgetURLString = "bookstride://timer"
     public static let widgetStartURLString = "bookstride://start"
     
-    /// Accesses the shared app group UserDefaults container, falling back to standard user defaults.
+    /// Cached once at startup so unentitled builds (e.g., Personal Team device signing)
+    /// avoid calling container APIs that log `client is not entitled`.
+    public static let isAppGroupAvailable: Bool = hasAppGroupEntitlement(appGroupId)
+    
+    /// Accesses the shared app group UserDefaults container when entitled, otherwise falls back to standard user defaults.
     public static var sharedDefaults: UserDefaults {
-        UserDefaults(suiteName: appGroupId) ?? .standard
+        guard isAppGroupAvailable else { return .standard }
+        return UserDefaults(suiteName: appGroupId) ?? .standard
+    }
+    
+    /// Checks whether the current process is actually signed/provisioned with the App Group entitlement.
+    private static func hasAppGroupEntitlement(_ groupId: String) -> Bool {
+        #if os(macOS)
+        var code: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess,
+              let secCode = code else {
+            return false
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(secCode, SecCSFlags(), &staticCode) == errSecSuccess,
+              let secStaticCode = staticCode else {
+            return false
+        }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(secStaticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+              let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+            return false
+        }
+        return groups.contains(groupId)
+        #else
+        // 1. On physical devices, the embedded provisioning profile must grant the App Group.
+        if let provisionURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
+            guard let provisionData = try? Data(contentsOf: provisionURL),
+                  plistDataContainsAppGroup(provisionData, groupId: groupId, entitlementsNestedKey: "Entitlements") else {
+                return false
+            }
+        }
+        
+        // 2. Verify the compiled binary's embedded code-signature entitlements include the App Group.
+        guard let executableURL = Bundle.main.executableURL,
+              let handle = try? FileHandle(forReadingFrom: executableURL) else {
+            return false
+        }
+        defer { try? handle.close() }
+        
+        let tailWindow: UInt64 = 131_072
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        let readOffset = fileSize > tailWindow ? fileSize - tailWindow : 0
+        try? handle.seek(toOffset: readOffset)
+        guard let tailData = try? handle.readToEnd(), !tailData.isEmpty else {
+            return false
+        }
+        return plistDataContainsAppGroup(tailData, groupId: groupId)
+        #endif
+    }
+    
+    /// Scans a binary or CMS blob for embedded XML `<plist>` blocks containing the requested App Group entitlement.
+    internal static func plistDataContainsAppGroup(
+        _ data: Data,
+        groupId: String,
+        entitlementsNestedKey: String? = nil
+    ) -> Bool {
+        let startMarker = Data("<plist".utf8)
+        let endMarker = Data("</plist>".utf8)
+        var searchStart = data.startIndex
+        
+        while searchStart < data.endIndex,
+              let startRange = data.range(of: startMarker, in: searchStart..<data.endIndex),
+              let endRange = data.range(of: endMarker, in: startRange.lowerBound..<data.endIndex) {
+            let plistSlice = Data(data[startRange.lowerBound..<endRange.upperBound])
+            if let plist = try? PropertyListSerialization.propertyList(from: plistSlice, options: [], format: nil) as? [String: Any] {
+                let targetDict: [String: Any]?
+                if let nestedKey = entitlementsNestedKey {
+                    targetDict = plist[nestedKey] as? [String: Any]
+                } else {
+                    targetDict = plist
+                }
+                if let groups = targetDict?["com.apple.security.application-groups"] as? [String],
+                   groups.contains(groupId) {
+                    return true
+                }
+            }
+            searchStart = endRange.upperBound
+        }
+        return false
     }
 }
 

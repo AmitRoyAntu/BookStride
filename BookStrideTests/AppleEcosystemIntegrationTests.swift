@@ -19,6 +19,7 @@ public enum AppleEcosystemIntegrationTests {
         testUpdateBookProgressValidation()
         testTodayReadingDurationCalculation()
         testIncomingShareQueueSerializationAndHandoff()
+        testAppGroupEntitlementDetectionAndFallback()
         print("✅ AppleEcosystemIntegrationTests passed successfully.\n")
     }
     
@@ -150,5 +151,63 @@ public enum AppleEcosystemIntegrationTests {
         }
         assert(decoded.id == quoteItem.id, "Decoded id should match")
         assert(decoded.textContent == quoteItem.textContent, "Decoded text content should match")
+    }
+    
+    // MARK: - 4. App Group Entitlement Guard Tests
+    
+    private static func testAppGroupEntitlementDetectionAndFallback() {
+        // Unsigned CLI test runner must not report App Group entitlement and should fall back cleanly
+        assert(!AppGroupConfig.isAppGroupAvailable, "CLI test binary should not report App Group entitlement")
+        assert(AppGroupConfig.sharedDefaults == .standard, "Unentitled build must fall back to UserDefaults.standard")
+        assert(IncomingShareQueue.sharedContainerURL != nil, "IncomingShareQueue must fall back to Documents directory")
+        
+        // Simulate empty Personal Team entitlements plist wrapped in CMS bytes
+        let emptyProvision = Data([0x30, 0x82, 0x01]) + Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>Entitlements</key>
+            <dict>
+                <key>get-task-allow</key>
+                <true/>
+            </dict>
+        </dict>
+        </plist>
+        """.utf8) + Data([0x00, 0xFF])
+        assert(!AppGroupConfig.plistDataContainsAppGroup(emptyProvision, groupId: AppGroupConfig.appGroupId, entitlementsNestedKey: "Entitlements"),
+               "Empty Entitlements dictionary must return false")
+        
+        // Simulate provisioned App Group in mobileprovision
+        let validProvision = Data([0x30, 0x82]) + Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>Entitlements</key>
+            <dict>
+                <key>com.apple.security.application-groups</key>
+                <array>
+                    <string>group.com.amitroy.BookStride</string>
+                </array>
+            </dict>
+        </dict>
+        </plist>
+        """.utf8) + Data([0xAA, 0xBB])
+        assert(AppGroupConfig.plistDataContainsAppGroup(validProvision, groupId: AppGroupConfig.appGroupId, entitlementsNestedKey: "Entitlements"),
+               "Provisioned App Group in mobileprovision must return true")
+        
+        // Simulate embedded executable entitlements XML without wrapper key
+        let validBinaryTail = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>com.apple.security.application-groups</key>
+            <array>
+                <string>group.com.amitroy.BookStride</string>
+            </array>
+        </dict>
+        </plist>
+        """.utf8)
+        assert(AppGroupConfig.plistDataContainsAppGroup(validBinaryTail, groupId: AppGroupConfig.appGroupId),
+               "Embedded entitlements plist containing App Group must return true")
     }
 }

@@ -58,11 +58,14 @@ public struct IncomingShareItem: Codable, Identifiable, Equatable {
 }
 
 public enum IncomingShareQueue {
-    public static let appGroupId = "group.com.amitroy.BookStride"
+    public static let appGroupId = AppGroupConfig.appGroupId
     
     public static var sharedContainerURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
-            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        if AppGroupConfig.isAppGroupAvailable,
+           let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
+            return groupURL
+        }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     }
     
     public static var queueDirectoryURL: URL? {
