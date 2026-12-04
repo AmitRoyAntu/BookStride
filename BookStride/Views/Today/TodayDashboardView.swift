@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 public struct TodayDashboardView: View {
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var timerService = ReadingTimerService.shared
+    @ObservedObject private var sharedFolderService = SharedBackupFolderService.shared
     
     @Query(sort: \ReadingSession.startedAt, order: .reverse)
     private var allSessions: [ReadingSession]
@@ -196,6 +197,12 @@ public struct TodayDashboardView: View {
                     // Milestone Celebration Banner (Goal Met or Book Finished)
                     if let banner = milestoneBanner {
                         milestoneCelebrationCard(banner: banner)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    
+                    // Shared iCloud Backup Folder Sync Prompt (Option B: 1-tap Sync Now)
+                    if let remoteBackup = sharedFolderService.pendingRemoteBackup {
+                        remoteBackupSyncBanner(notice: remoteBackup)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     
@@ -415,6 +422,7 @@ public struct TodayDashboardView: View {
         .onAppear {
             IncomingShareProcessor.reconcileExternalUpdates(modelContext: modelContext)
             syncTodayProgress()
+            sharedFolderService.checkForNewerRemoteBackupAsync()
             didCelebrateDailyGoalToday = todayStats.todaySeconds >= dailyGoalSeconds
             if timerService.shouldOpenTimerModal {
                 showingActiveSessionModal = true
@@ -1051,6 +1059,75 @@ public struct TodayDashboardView: View {
         try? modelContext.save()
         IncomingShareProcessor.refreshBookCache(in: modelContext)
         syncTodayProgress()
+        SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+    }
+    
+    private func remoteBackupSyncBanner(notice: RemoteBackupNotice) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .font(.title2)
+                .foregroundColor(BookStrideTheme.forestGreen)
+            
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Newer backup from \(notice.sourceDeviceName)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                
+                Text("\(notice.bookCount) books • \(notice.sessionCount) sessions • \(Formatters.formatDate(notice.exportedAt, style: .relative))")
+                    .font(.caption)
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+            }
+            
+            Spacer()
+            
+            Button("Sync Now") {
+                syncRemoteBackup(notice)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(BookStrideTheme.forestGreen)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+            
+            Button {
+                sharedFolderService.markRemoteBackupHandled(notice)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss backup sync notice")
+        }
+        .padding(16)
+        .BookStrideCardStyle(cornerRadius: 16)
+    }
+    
+    private func syncRemoteBackup(_ notice: RemoteBackupNotice) {
+        Task {
+            do {
+                let package = try await sharedFolderService.loadRemoteBackupPackageAsync(from: notice)
+                let summary = try SwiftDataBackupCoordinator.mergeBackupPackage(
+                    package,
+                    into: modelContext,
+                    respectUpdatedAt: true
+                )
+                sharedFolderService.markRemoteBackupHandled(notice)
+                SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+                syncTodayProgress()
+                milestoneBanner = (
+                    title: "Synced from \(notice.sourceDeviceName)",
+                    subtitle: summary.humanReadableDescription,
+                    icon: "checkmark.icloud.fill"
+                )
+            } catch {
+                importErrorMessage = error.localizedDescription
+                showingImportErrorAlert = true
+            }
+        }
     }
 }
 

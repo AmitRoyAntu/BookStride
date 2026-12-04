@@ -270,12 +270,43 @@ public enum DataExportService {
         return docs.appendingPathComponent("Backups", isDirectory: true)
     }
     
+    /// Returns the newest available backup file inside `localBackupsDirectory`, matching
+    /// `BookStride_Latest_Backup.json`, any `BookStride_Latest_*.json`, or `BookStride_Backup_*.json`.
+    public static func latestAvailableLocalBackupURL(in directory: URL? = nil) -> URL? {
+        let dir = directory ?? localBackupsDirectory
+        let preferred = dir.appendingPathComponent("BookStride_Latest_Backup.json")
+        if FileManager.default.fileExists(atPath: preferred.path) {
+            return preferred
+        }
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        let candidates = files.filter { url in
+            let name = url.lastPathComponent
+            return url.pathExtension == "json" &&
+                (name.hasPrefix("BookStride_Latest_") || name.hasPrefix("BookStride_Backup_"))
+        }.sorted { lhs, rhs in
+            let lhsLatest = lhs.lastPathComponent.hasPrefix("BookStride_Latest_")
+            let rhsLatest = rhs.lastPathComponent.hasPrefix("BookStride_Latest_")
+            if lhsLatest != rhsLatest { return lhsLatest }
+            let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d1 > d2
+        }
+        return candidates.first
+    }
+    
     /// Writes an atomic, dated backup and a "BookStride_Latest_Backup.json" to the target directory
     /// (defaults to Documents/Backups). Retains the latest 7 dated snapshots to prevent unnecessary storage growth.
     @discardableResult
     public static func performAutomaticLocalBackup(
         package: BookStrideBackupPackage,
-        targetDirectory: URL? = nil
+        targetDirectory: URL? = nil,
+        filePrefix: String? = nil
     ) -> URL? {
         do {
             let fileManager = FileManager.default
@@ -285,20 +316,23 @@ public enum DataExportService {
             }
             
             let data = try exportBackupToData(package)
+            let suffix = sanitizedDeviceSuffix(filePrefix)
             
-            // 1. Write the latest snapshot (always current)
-            let latestURL = dir.appendingPathComponent("BookStride_Latest_Backup.json")
-            try data.write(to: latestURL, options: .atomic)
+            // 1. Write the latest snapshot (per-device when suffix is provided so devices don't clobber each other)
+            let latestFilename = suffix.isEmpty ? "BookStride_Latest_Backup.json" : "BookStride_Latest_\(suffix).json"
+            let latestURL = dir.appendingPathComponent(latestFilename)
+            try coordinatedWrite(data, to: latestURL)
             
             // 2. Write a dated daily snapshot
             let df = DateFormatter()
             df.dateFormat = "yyyy-MM-dd"
             let dateStr = df.string(from: package.exportedAt)
-            let datedURL = dir.appendingPathComponent("BookStride_Backup_\(dateStr).json")
-            try data.write(to: datedURL, options: .atomic)
+            let datedFilename = suffix.isEmpty ? "BookStride_Backup_\(dateStr).json" : "BookStride_Backup_\(dateStr)_\(suffix).json"
+            let datedURL = dir.appendingPathComponent(datedFilename)
+            try coordinatedWrite(data, to: datedURL)
             
-            // 3. Prune old backups, keeping the most recent 7 dated files
-            pruneOldBackups(in: dir, keepCount: 7)
+            // 3. Prune old dated backups matching this prefix, keeping the most recent 7
+            pruneOldBackups(in: dir, keepCount: 7, matchingSuffix: suffix)
             
             return latestURL
         } catch {
@@ -307,7 +341,36 @@ public enum DataExportService {
         }
     }
     
-    private static func pruneOldBackups(in directory: URL, keepCount: Int) {
+    /// Evaluates whether an incoming record timestamp should overwrite a local record during cross-device sync.
+    public static func shouldApplyIncomingUpdate(incomingUpdatedAt: Date, localUpdatedAt: Date) -> Bool {
+        incomingUpdatedAt > localUpdatedAt
+    }
+    
+    private static func sanitizedDeviceSuffix(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        return String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    }
+    
+    public static func coordinatedWrite(_ data: Data, to url: URL) throws {
+        var coordinatorError: NSError?
+        var writeError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinatorError) { coordinatedURL in
+            do {
+                try data.write(to: coordinatedURL, options: .atomic)
+            } catch {
+                writeError = error
+            }
+        }
+        if let err = writeError { throw err }
+        if coordinatorError != nil {
+            try data.write(to: url, options: .atomic)
+        }
+    }
+    
+    private static func pruneOldBackups(in directory: URL, keepCount: Int, matchingSuffix: String = "") {
         let fileManager = FileManager.default
         guard let files = try? fileManager.contentsOfDirectory(
             at: directory,
@@ -315,8 +378,14 @@ public enum DataExportService {
             options: .skipsHiddenFiles
         ) else { return }
         
-        let datedBackups = files.filter {
-            $0.lastPathComponent.hasPrefix("BookStride_Backup_") && $0.pathExtension == "json"
+        let datedBackups = files.filter { url in
+            let name = url.lastPathComponent
+            guard name.hasPrefix("BookStride_Backup_") && url.pathExtension == "json" else { return false }
+            if matchingSuffix.isEmpty {
+                return !name.dropFirst("BookStride_Backup_".count).contains("_")
+            } else {
+                return name.hasSuffix("_\(matchingSuffix).json")
+            }
         }.sorted { url1, url2 in
             let date1 = (try? url1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
             let date2 = (try? url2.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast

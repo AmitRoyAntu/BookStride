@@ -7,7 +7,7 @@
 
 import Foundation
 
-public struct BookDTO: Codable, Identifiable, Equatable {
+public struct BookDTO: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public var title: String
     public var author: String
@@ -98,7 +98,7 @@ public struct BookDTO: Codable, Identifiable, Equatable {
     }
 }
 
-public struct ReadingSessionDTO: Codable, Identifiable, Equatable {
+public struct ReadingSessionDTO: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public var bookId: UUID?
     public var startedAt: Date
@@ -167,7 +167,7 @@ public struct ReadingSessionDTO: Codable, Identifiable, Equatable {
     }
 }
 
-public struct ReadingGoalDTO: Codable, Equatable {
+public struct ReadingGoalDTO: Codable, Equatable, Sendable {
     public var dailyMinutes: Int
     public var dailyPages: Int?
     public var yearlyBookTarget: Int?
@@ -198,7 +198,7 @@ public struct ReadingGoalDTO: Codable, Equatable {
     }
 }
 
-public struct JournalEntryDTO: Codable, Identifiable, Equatable {
+public struct JournalEntryDTO: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public var bookId: UUID?
     public var content: String
@@ -263,10 +263,12 @@ public struct JournalEntryDTO: Codable, Identifiable, Equatable {
     }
 }
 
-public struct BookStrideBackupPackage: Codable, Equatable {
+public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var appVersion: String
     public var exportedAt: Date
+    public var sourceDeviceId: String?
+    public var sourceDeviceName: String?
     public var books: [BookDTO]
     public var sessions: [ReadingSessionDTO]
     public var goals: ReadingGoalDTO?
@@ -276,6 +278,8 @@ public struct BookStrideBackupPackage: Codable, Equatable {
         schemaVersion: Int = 1,
         appVersion: String = "1.0.0",
         exportedAt: Date = Date(),
+        sourceDeviceId: String? = nil,
+        sourceDeviceName: String? = nil,
         books: [BookDTO] = [],
         sessions: [ReadingSessionDTO] = [],
         goals: ReadingGoalDTO? = nil,
@@ -284,6 +288,8 @@ public struct BookStrideBackupPackage: Codable, Equatable {
         self.schemaVersion = schemaVersion
         self.appVersion = appVersion
         self.exportedAt = exportedAt
+        self.sourceDeviceId = sourceDeviceId
+        self.sourceDeviceName = sourceDeviceName
         self.books = books
         self.sessions = sessions
         self.goals = goals
@@ -295,6 +301,8 @@ public struct BookStrideBackupPackage: Codable, Equatable {
         self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         self.appVersion = try container.decodeIfPresent(String.self, forKey: .appVersion) ?? "1.0.0"
         self.exportedAt = try container.decodeIfPresent(Date.self, forKey: .exportedAt) ?? Date()
+        self.sourceDeviceId = try container.decodeIfPresent(String.self, forKey: .sourceDeviceId)
+        self.sourceDeviceName = try container.decodeIfPresent(String.self, forKey: .sourceDeviceName)
         self.books = try container.decodeIfPresent([BookDTO].self, forKey: .books) ?? []
         self.sessions = try container.decodeIfPresent([ReadingSessionDTO].self, forKey: .sessions) ?? []
         self.goals = try container.decodeIfPresent(ReadingGoalDTO.self, forKey: .goals)

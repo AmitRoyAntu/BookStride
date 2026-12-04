@@ -14,6 +14,7 @@ public struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var notificationService = NotificationService.shared
     @ObservedObject private var themeManager = StudioThemeManager.shared
+    @ObservedObject private var sharedFolderService = SharedBackupFolderService.shared
     
     @Query private var goals: [ReadingGoal]
     @Query private var allBooks: [Book]
@@ -48,6 +49,7 @@ public struct SettingsView: View {
     @State private var showingDocumentPicker: Bool = false
     @State private var showingShareSheet: Bool = false
     @State private var showingFileImporter: Bool = false
+    @State private var showingFolderPicker: Bool = false
     @State private var importErrorMessage: String?
     @State private var importSuccessMessage: String?
     @State private var showingAlert: Bool = false
@@ -573,6 +575,11 @@ public struct SettingsView: View {
             Divider()
                 .overlay(BookStrideTheme.borderLight)
             
+            sharedFolderSyncRow
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
             storageOptimizerRow
         }
         .confirmationDialog("Restore Latest Auto-Backup?", isPresented: $showingRestoreAutoBackupConfirmation, titleVisibility: .visible) {
@@ -768,6 +775,164 @@ public struct SettingsView: View {
         return symbols[index]
     }
     
+    private var sharedFolderSyncRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Shared Sync Folder (iCloud Drive)", systemImage: "folder.badge.person.crop")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                    
+                    if sharedFolderService.isFolderLinked {
+                        Text("Linked: \(sharedFolderService.linkedFolderDisplayName ?? "Documents/BookStride_Backup")")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    } else {
+                        Text("Link Documents/BookStride_Backup on both devices to share backups with covers.")
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                }
+                Spacer()
+                Button(sharedFolderService.isFolderLinked ? "Change" : "Link Folder") {
+                    showingFolderPicker = true
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(sharedFolderService.isFolderLinked ? BookStrideTheme.forestGreen : .white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(sharedFolderService.isFolderLinked ? BookStrideTheme.forestGreen.opacity(0.10) : BookStrideTheme.forestGreen)
+                .clipShape(Capsule())
+                .buttonStyle(.plain)
+            }
+            
+            if sharedFolderService.isFolderLinked {
+                if let pending = sharedFolderService.pendingRemoteBackup {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Newer backup from \(pending.sourceDeviceName)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(BookStrideTheme.deepCharcoal)
+                            Text("\(pending.bookCount) books • \(pending.sessionCount) sessions • \(Formatters.formatDate(pending.exportedAt, style: .relative))")
+                                .font(.caption2)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                        Spacer()
+                        Button("Sync Now") {
+                            syncPendingRemoteBackup(pending)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(BookStrideTheme.forestGreen.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                
+                HStack(spacing: 12) {
+                    if let lastExport = sharedFolderService.lastExportedAt {
+                        Text("Saved: \(Formatters.formatDate(lastExport, style: .relative))")
+                            .font(.caption2)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                    if let lastSync = sharedFolderService.lastSyncedAt {
+                        Text("Synced: \(Formatters.formatDate(lastSync, style: .relative))")
+                            .font(.caption2)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                    Spacer()
+                    Button("Save Now") {
+                        SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+                        sharedFolderService.checkForNewerRemoteBackupAsync()
+                        importErrorMessage = nil
+                        importSuccessMessage = "Saved latest snapshot (with compressed covers) to \(sharedFolderService.linkedFolderDisplayName ?? "shared folder")."
+                        showingAlert = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.forestGreen)
+                    .buttonStyle(.plain)
+                    
+                    Button {
+                        sharedFolderService.checkForNewerRemoteBackupAsync()
+                    } label: {
+                        if sharedFolderService.isCheckingRemote {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("Check")
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .buttonStyle(.plain)
+                    .disabled(sharedFolderService.isCheckingRemote)
+                    
+                    Button("Unlink", role: .destructive) {
+                        sharedFolderService.unlinkFolder()
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showingFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFolderLinkSelection(result)
+        }
+    }
+    
+    private func handleFolderLinkSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            do {
+                try sharedFolderService.linkFolder(url: url)
+                sharedFolderService.checkForNewerRemoteBackupAsync()
+                SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+                importErrorMessage = nil
+                importSuccessMessage = "Linked \"\(url.lastPathComponent)\" for shared backups."
+                showingAlert = true
+            } catch {
+                importErrorMessage = "Could not link folder: \(error.localizedDescription)"
+                showingAlert = true
+            }
+        case .failure(let error):
+            importErrorMessage = "Folder selection failed: \(error.localizedDescription)"
+            showingAlert = true
+        }
+    }
+    
+    private func syncPendingRemoteBackup(_ notice: RemoteBackupNotice) {
+        Task {
+            do {
+                let package = try await sharedFolderService.loadRemoteBackupPackageAsync(from: notice)
+                let summary = try SwiftDataBackupCoordinator.mergeBackupPackage(
+                    package,
+                    into: modelContext,
+                    respectUpdatedAt: true
+                )
+                sharedFolderService.markRemoteBackupHandled(notice)
+                SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+                loadGoalValues()
+                refreshAutoBackupStatus()
+                importErrorMessage = nil
+                importSuccessMessage = "Synced from \(notice.sourceDeviceName). \(summary.humanReadableDescription)"
+                showingAlert = true
+            } catch {
+                importErrorMessage = "Failed to sync shared backup: \(error.localizedDescription)"
+                showingAlert = true
+            }
+        }
+    }
+    
     @ViewBuilder
     private var storageOptimizerRow: some View {
         let footprint = CoverImageOptimizer.calculateStorageFootprint(
@@ -842,24 +1007,48 @@ public struct SettingsView: View {
     }
     
     private func refreshAutoBackupStatus() {
-        let latestURL = DataExportService.localBackupsDirectory.appendingPathComponent("BookStride_Latest_Backup.json")
-        if FileManager.default.fileExists(atPath: latestURL.path),
+        if let latestURL = DataExportService.latestAvailableLocalBackupURL(),
            let attrs = try? FileManager.default.attributesOfItem(atPath: latestURL.path),
            let modDate = attrs[.modificationDate] as? Date {
             latestAutoBackupDate = modDate
+        } else if let sharedDate = sharedFolderService.lastExportedAt ?? sharedFolderService.pendingRemoteBackup?.exportedAt {
+            latestAutoBackupDate = sharedDate
         } else {
             latestAutoBackupDate = nil
         }
     }
     
     private func restoreLatestAutoBackup() {
-        let latestURL = DataExportService.localBackupsDirectory.appendingPathComponent("BookStride_Latest_Backup.json")
-        do {
-            let data = try Data(contentsOf: latestURL)
-            try importBackupData(data)
-        } catch {
-            importErrorMessage = "Failed to restore automatic backup: \(error.localizedDescription)"
-            showingAlert = true
+        Task {
+            do {
+                if let localURL = DataExportService.latestAvailableLocalBackupURL(),
+                   FileManager.default.fileExists(atPath: localURL.path) {
+                    let data = try Data(contentsOf: localURL)
+                    try importBackupData(data)
+                    refreshAutoBackupStatus()
+                    return
+                }
+                
+                if let sharedResult = try await sharedFolderService.loadNewestBackupInLinkedFolderAsync() {
+                    let summary = try SwiftDataBackupCoordinator.mergeBackupPackage(
+                        sharedResult.package,
+                        into: modelContext,
+                        respectUpdatedAt: true
+                    )
+                    loadGoalValues()
+                    refreshAutoBackupStatus()
+                    importErrorMessage = nil
+                    importSuccessMessage = "Restored from \(sharedResult.fileName). \(summary.humanReadableDescription)"
+                    showingAlert = true
+                    return
+                }
+                
+                importErrorMessage = "No automatic backup file was found in Documents/Backups or your linked folder."
+                showingAlert = true
+            } catch {
+                importErrorMessage = "Failed to restore automatic backup: \(error.localizedDescription)"
+                showingAlert = true
+            }
         }
     }
     
@@ -918,85 +1107,12 @@ public struct SettingsView: View {
         #endif
     }
     
-    private func makeExportBookDTOs(includeCovers: Bool) -> [BookDTO] {
-        allBooks.map { b in
-            BookDTO(
-                id: b.id,
-                title: b.title,
-                author: b.author,
-                coverColorHex: b.coverColorHex,
-                coverIcon: b.coverIcon,
-                coverImageData: includeCovers ? DataExportService.normalizedBackupCoverData(b.coverImageData) : nil,
-                totalPages: b.totalPages,
-                currentPage: b.currentPage,
-                status: b.statusRawValue,
-                startDate: b.startDate,
-                finishDate: b.finishDate,
-                rating: b.rating,
-                bookDescription: b.bookDescription,
-                appleBooksURL: b.appleBooksURL,
-                importedFileName: b.importedFileName,
-                sourceFormat: b.sourceFormatRawValue,
-                queueOrder: b.queueOrder,
-                tagsRawValue: b.tagsRawValue,
-                createdAt: b.createdAt,
-                updatedAt: b.updatedAt
-            )
-        }
-    }
-    
     private func prepareJSONBackupExport() {
-        let bookDTOs = makeExportBookDTOs(includeCovers: true)
-        
-        let sessionDTOs = allSessions.map { s in
-            ReadingSessionDTO(
-                id: s.id,
-                bookId: s.book?.id,
-                startedAt: s.startedAt,
-                endedAt: s.endedAt,
-                status: s.statusRawValue,
-                accumulatedActiveSeconds: s.accumulatedActiveSeconds,
-                pausedDurationSeconds: s.pausedDurationSeconds,
-                startPage: s.startPage,
-                endPage: s.endPage,
-                notes: s.notes,
-                createdAt: s.createdAt,
-                updatedAt: s.updatedAt
-            )
-        }
-        
-        let journalDTOs = allJournalEntries.map { j in
-            JournalEntryDTO(
-                id: j.id,
-                bookId: j.book?.id,
-                content: j.content,
-                entryType: j.entryTypeRawValue,
-                pageNumber: j.pageNumber,
-                isFavorite: j.isFavorite,
-                createdAt: j.createdAt,
-                updatedAt: j.updatedAt
-            )
-        }
-        
-        let goalDTO = ReadingGoalDTO(
-            dailyMinutes: dailyMinutes,
-            dailyPages: hasDailyPagesGoal ? dailyPages : nil,
-            yearlyBookTarget: hasYearlyBooksGoal ? yearlyBooks : nil,
-            restWeekdaysRaw: ReadingGoal.encodeWeekdays(restWeekdays),
-            autoStreakFreezeEnabled: autoStreakFreezeEnabled
-        )
-        
-        let package = BookStrideBackupPackage(
-            schemaVersion: DataExportService.currentSchemaVersion,
-            appVersion: "1.0.0",
-            exportedAt: Date(),
-            books: bookDTOs,
-            sessions: sessionDTOs,
-            goals: goalDTO,
-            journalEntries: journalDTOs
-        )
-        
         do {
+            let package = try SwiftDataBackupCoordinator.buildBackupPackage(
+                in: modelContext,
+                includeCompressedCovers: true
+            )
             let fileURL = try DataExportService.writeToTemporaryExportFile(package)
             self.exportedURLs = [fileURL]
             self.showingJSONExportDialog = true
@@ -1007,43 +1123,15 @@ public struct SettingsView: View {
     }
     
     private func prepareCSVSpreadsheetsExport() {
-        let bookDTOs = makeExportBookDTOs(includeCovers: false)
-        
-        let sessionDTOs = allSessions.map { s in
-            ReadingSessionDTO(
-                id: s.id,
-                bookId: s.book?.id,
-                startedAt: s.startedAt,
-                endedAt: s.endedAt,
-                status: s.statusRawValue,
-                accumulatedActiveSeconds: s.accumulatedActiveSeconds,
-                pausedDurationSeconds: s.pausedDurationSeconds,
-                startPage: s.startPage,
-                endPage: s.endPage,
-                notes: s.notes,
-                createdAt: s.createdAt,
-                updatedAt: s.updatedAt
-            )
-        }
-        
-        let journalDTOs = allJournalEntries.map { j in
-            JournalEntryDTO(
-                id: j.id,
-                bookId: j.book?.id,
-                content: j.content,
-                entryType: j.entryTypeRawValue,
-                pageNumber: j.pageNumber,
-                isFavorite: j.isFavorite,
-                createdAt: j.createdAt,
-                updatedAt: j.updatedAt
-            )
-        }
-        
         do {
+            let package = try SwiftDataBackupCoordinator.buildBackupPackage(
+                in: modelContext,
+                includeCompressedCovers: false
+            )
             let urls = try DataExportService.writeCSVExportFiles(
-                bookDTOs: bookDTOs,
-                sessionDTOs: sessionDTOs,
-                journalDTOs: journalDTOs
+                bookDTOs: package.books,
+                sessionDTOs: package.sessions,
+                journalDTOs: package.journalEntries
             )
             self.exportedURLs = urls
             self.showingCSVExportDialog = true
@@ -1144,158 +1232,15 @@ public struct SettingsView: View {
     
     private func importBackupData(_ data: Data) throws {
         let package = try DataExportService.parseAndValidateJSON(data)
-                
-                // Import into SwiftData with duplicate avoidance by ID
-                var bookMap: [UUID: Book] = [:]
-                let existingBooks = try modelContext.fetch(FetchDescriptor<Book>())
-                for b in existingBooks {
-                    bookMap[b.id] = b
-                }
-                
-                for bDTO in package.books {
-                    if let existing = bookMap[bDTO.id] {
-                        existing.title = bDTO.title
-                        existing.author = bDTO.author
-                        existing.coverColorHex = bDTO.coverColorHex
-                        existing.coverIcon = bDTO.coverIcon
-                        if let coverData = bDTO.coverImageData {
-                            existing.coverImageData = CoverImageOptimizer.compressCoverData(coverData)
-                        }
-                        existing.totalPages = bDTO.totalPages
-                        existing.currentPage = bDTO.currentPage
-                        existing.statusRawValue = bDTO.status
-                        existing.startDate = bDTO.startDate
-                        existing.finishDate = bDTO.finishDate
-                        existing.rating = bDTO.rating
-                        existing.bookDescription = bDTO.bookDescription
-                        existing.appleBooksURL = bDTO.appleBooksURL
-                        existing.importedFileName = bDTO.importedFileName
-                        existing.sourceFormatRawValue = bDTO.sourceFormat
-                        existing.queueOrder = bDTO.queueOrder
-                        existing.tagsRawValue = bDTO.tagsRawValue
-                        existing.updatedAt = bDTO.updatedAt
-                    } else {
-                        let newBook = Book(
-                            id: bDTO.id,
-                            title: bDTO.title,
-                            author: bDTO.author,
-                            coverImageData: CoverImageOptimizer.compressOptionalCoverData(bDTO.coverImageData),
-                            coverColorHex: bDTO.coverColorHex,
-                            coverIcon: bDTO.coverIcon,
-                            totalPages: bDTO.totalPages,
-                            currentPage: bDTO.currentPage,
-                            status: ReadingStatus(rawValue: bDTO.status) ?? .currentlyReading,
-                            startDate: bDTO.startDate,
-                            finishDate: bDTO.finishDate,
-                            rating: bDTO.rating,
-                            bookDescription: bDTO.bookDescription,
-                            appleBooksURL: bDTO.appleBooksURL,
-                            importedFileName: bDTO.importedFileName,
-                            sourceFormat: BookSourceFormat(rawValue: bDTO.sourceFormat ?? "Manual") ?? .manual,
-                            queueOrder: bDTO.queueOrder,
-                            tags: BookTag.decodeList(from: bDTO.tagsRawValue),
-                            createdAt: bDTO.createdAt,
-                            updatedAt: bDTO.updatedAt
-                        )
-                        modelContext.insert(newBook)
-                        bookMap[newBook.id] = newBook
-                    }
-                }
-                
-                // Import Sessions
-                var sessionMap: [UUID: ReadingSession] = [:]
-                let existingSessions = try modelContext.fetch(FetchDescriptor<ReadingSession>())
-                for s in existingSessions {
-                    sessionMap[s.id] = s
-                }
-                
-                for sDTO in package.sessions {
-                    let book = sDTO.bookId != nil ? bookMap[sDTO.bookId!] : nil
-                    if let existing = sessionMap[sDTO.id] {
-                        existing.book = book
-                        existing.startedAt = sDTO.startedAt
-                        existing.endedAt = sDTO.endedAt
-                        existing.statusRawValue = sDTO.status
-                        existing.accumulatedActiveSeconds = sDTO.accumulatedActiveSeconds
-                        existing.pausedDurationSeconds = sDTO.pausedDurationSeconds
-                        existing.startPage = sDTO.startPage
-                        existing.endPage = sDTO.endPage
-                        existing.notes = sDTO.notes
-                        existing.updatedAt = sDTO.updatedAt
-                    } else {
-                        let newSession = ReadingSession(
-                            id: sDTO.id,
-                            book: book,
-                            startedAt: sDTO.startedAt,
-                            endedAt: sDTO.endedAt,
-                            status: SessionStatus(rawValue: sDTO.status) ?? .completed,
-                            accumulatedActiveSeconds: sDTO.accumulatedActiveSeconds,
-                            pausedDurationSeconds: sDTO.pausedDurationSeconds,
-                            startPage: sDTO.startPage,
-                            endPage: sDTO.endPage,
-                            notes: sDTO.notes,
-                            createdAt: sDTO.createdAt,
-                            updatedAt: sDTO.updatedAt
-                        )
-                        modelContext.insert(newSession)
-                        sessionMap[newSession.id] = newSession
-                    }
-                }
-                
-                // Import Journal Entries
-                var journalMap: [UUID: JournalEntry] = [:]
-                let existingJournals = try modelContext.fetch(FetchDescriptor<JournalEntry>())
-                for j in existingJournals {
-                    journalMap[j.id] = j
-                }
-                
-                for jDTO in package.journalEntries {
-                    let book = jDTO.bookId != nil ? bookMap[jDTO.bookId!] : nil
-                    if let existing = journalMap[jDTO.id] {
-                        existing.book = book
-                        existing.content = jDTO.content
-                        existing.entryTypeRawValue = jDTO.entryType
-                        existing.pageNumber = jDTO.pageNumber
-                        existing.isFavorite = jDTO.isFavorite
-                        existing.updatedAt = jDTO.updatedAt
-                    } else {
-                        let newEntry = JournalEntry(
-                            id: jDTO.id,
-                            book: book,
-                            content: jDTO.content,
-                            entryType: JournalEntryType(rawValue: jDTO.entryType) ?? .note,
-                            pageNumber: jDTO.pageNumber,
-                            isFavorite: jDTO.isFavorite,
-                            createdAt: jDTO.createdAt,
-                            updatedAt: jDTO.updatedAt
-                        )
-                        modelContext.insert(newEntry)
-                        journalMap[newEntry.id] = newEntry
-                    }
-                }
-                
-                // Import Goals
-                if let gDTO = package.goals {
-                    activeGoal.dailyMinutes = gDTO.dailyMinutes
-                    activeGoal.dailyPages = gDTO.dailyPages
-                    activeGoal.yearlyBookTarget = gDTO.yearlyBookTarget
-                    if let rw = gDTO.restWeekdaysRaw {
-                        activeGoal.restWeekdaysRaw = rw
-                    }
-                    if let freeze = gDTO.autoStreakFreezeEnabled {
-                        activeGoal.autoStreakFreezeEnabled = freeze
-                    }
-                }
-                
-                try modelContext.save()
-                loadGoalValues()
-                
-                // Sync updated reading progress and book cache to Widget & Shortcuts
-                IncomingShareProcessor.refreshBookCache(in: modelContext)
-                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
-                
-                importSuccessMessage = "Successfully imported \(package.books.count) books, \(package.sessions.count) sessions, and \(package.journalEntries.count) journal notes."
-                importErrorMessage = nil
-                showingAlert = true
+        _ = try SwiftDataBackupCoordinator.mergeBackupPackage(
+            package,
+            into: modelContext,
+            respectUpdatedAt: false
+        )
+        loadGoalValues()
+        
+        importSuccessMessage = "Successfully imported \(package.books.count) books, \(package.sessions.count) sessions, and \(package.journalEntries.count) journal notes."
+        importErrorMessage = nil
+        showingAlert = true
     }
 }

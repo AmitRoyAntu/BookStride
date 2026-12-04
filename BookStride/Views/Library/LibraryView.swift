@@ -59,6 +59,57 @@ public struct LibraryView: View {
     @State private var finishedPromptNextBook: Book? = nil
     @State private var showingStartNextPrompt: Bool = false
     
+    @Namespace private var viewModeNamespace
+    @Namespace private var tagPillNamespace
+    
+    private enum LibraryStatusTab: Identifiable, Hashable {
+        case all
+        case status(ReadingStatus)
+        
+        var id: String {
+            switch self {
+            case .all: return "all"
+            case .status(let s): return s.rawValue
+            }
+        }
+        
+        var title: String {
+            switch self {
+            case .all: return "All"
+            case .status(let s): return s.rawValue
+            }
+        }
+        
+        var statusValue: ReadingStatus? {
+            switch self {
+            case .all: return nil
+            case .status(let s): return s
+            }
+        }
+        
+        static let allTabs: [LibraryStatusTab] = [
+            .all,
+            .status(.currentlyReading),
+            .status(.wantToRead),
+            .status(.finished),
+            .status(.abandoned)
+        ]
+    }
+    
+    private var statusTabBinding: Binding<LibraryStatusTab> {
+        Binding(
+            get: {
+                if let filter = selectedStatusFilter {
+                    return .status(filter)
+                }
+                return .all
+            },
+            set: { tab in
+                selectedStatusFilter = tab.statusValue
+            }
+        )
+    }
+    
     public init() {}
     
     private var filteredAndSortedBooks: [Book] {
@@ -111,19 +162,20 @@ public struct LibraryView: View {
         GeometryReader { outerGeo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // Filter Pills & Sort Menu (Responsive with smooth horizontal scrolling)
+                    // Filter Pills & Sort Menu (Responsive with smooth sliding capsule selection)
                     HStack(spacing: 12) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                allFilterButton
-                                filterButton(title: "Currently Reading", status: .currentlyReading)
-                                filterButton(title: "Want to Read", status: .wantToRead)
-                                filterButton(title: "Finished", status: .finished)
-                                filterButton(title: "Abandoned", status: .abandoned)
+                        AnimatedSegmentedPillBar(
+                            items: LibraryStatusTab.allTabs,
+                            selection: statusTabBinding,
+                            title: { $0.title },
+                            badgeCount: { tab in
+                                switch tab {
+                                case .all: return allBooks.count
+                                case .status(let s): return allBooks.filter { $0.status == s }.count
+                                }
                             }
-                            .padding(.leading, 24)
-                            .padding(.trailing, 8)
-                        }
+                        )
+                        .padding(.leading, 24)
                         
                         // View Mode Switcher (Grid vs Bookshelf)
                         viewModeSwitcher
@@ -163,7 +215,8 @@ public struct LibraryView: View {
                             .background(BookStrideTheme.forestGreen.opacity(0.10))
                             .clipShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+                        .bookStrideInteractiveHover(lift: -1.5)
                         .padding(.trailing, 24)
                     }
                     
@@ -233,6 +286,9 @@ public struct LibraryView: View {
         }
         .BookStrideBackground()
         .navigationTitle("Library")
+        .animation(BookStrideMotion.snappy, value: selectedStatusFilter)
+        .animation(BookStrideMotion.snappy, value: selectedTagFilter)
+        .animation(BookStrideMotion.snappy, value: layoutMode)
         .navigationDestination(item: $selectedDetailBook) { book in
             BookDetailView(book: book)
         }
@@ -345,54 +401,6 @@ public struct LibraryView: View {
         }
     }
     
-    private var allFilterButton: some View {
-        let isSelected = selectedStatusFilter == nil
-        let count = allBooks.count
-        
-        return Button {
-            selectedStatusFilter = nil
-        } label: {
-            Text("All (\(count))")
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundColor(isSelected ? .white : BookStrideTheme.deepCharcoal)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
-                .cornerRadius(20)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
-                )
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-    
-    private func filterButton(title: String, status: ReadingStatus) -> some View {
-        let isSelected = selectedStatusFilter == status
-        let count = allBooks.filter { $0.status == status }.count
-        
-        return Button {
-            selectedStatusFilter = status
-        } label: {
-            Text("\(title) (\(count))")
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundColor(isSelected ? .white : BookStrideTheme.deepCharcoal)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
-                .cornerRadius(20)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
-                )
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-    
     private var sortMenuButton: some View {
         Menu {
             Picker("Sort By", selection: $sortOption) {
@@ -424,7 +432,7 @@ public struct LibraryView: View {
     private var viewModeSwitcher: some View {
         HStack(spacing: 2) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(BookStrideMotion.snappy) {
                     layoutMode = .grid
                 }
             } label: {
@@ -433,13 +441,18 @@ public struct LibraryView: View {
                     .foregroundColor(layoutMode == .grid ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(layoutMode == .grid ? BookStrideTheme.forestGreen.opacity(0.12) : Color.clear)
-                    .cornerRadius(8)
+                    .background {
+                        if layoutMode == .grid {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(BookStrideTheme.forestGreen.opacity(0.14))
+                                .matchedGeometryEffect(id: "LibraryViewModePill", in: viewModeNamespace)
+                        }
+                    }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.94))
             
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(BookStrideMotion.snappy) {
                     layoutMode = .bookshelf
                 }
             } label: {
@@ -448,14 +461,19 @@ public struct LibraryView: View {
                     .foregroundColor(layoutMode == .bookshelf ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(layoutMode == .bookshelf ? BookStrideTheme.forestGreen.opacity(0.12) : Color.clear)
-                    .cornerRadius(8)
+                    .background {
+                        if layoutMode == .bookshelf {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(BookStrideTheme.forestGreen.opacity(0.14))
+                                .matchedGeometryEffect(id: "LibraryViewModePill", in: viewModeNamespace)
+                        }
+                    }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.94))
             
             if layoutMode == .bookshelf && selectedStatusFilter == nil {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(BookStrideMotion.snappy) {
                         groupBookshelfByStatus.toggle()
                     }
                 } label: {
@@ -467,7 +485,7 @@ public struct LibraryView: View {
                         .background(groupBookshelfByStatus ? BookStrideTheme.forestGreen.opacity(0.12) : Color.clear)
                         .cornerRadius(8)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.94))
                 .help("Group shelves by reading status")
                 .accessibilityLabel("Group shelves by reading status")
             }
@@ -548,7 +566,9 @@ public struct LibraryView: View {
     private func tagChip(title: String, icon: String, tag: BookTag?) -> some View {
         let isSelected = selectedTagFilter == tag
         return Button {
-            selectedTagFilter = (isSelected && tag != nil) ? nil : tag
+            withAnimation(BookStrideMotion.snappy) {
+                selectedTagFilter = (isSelected && tag != nil) ? nil : tag
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
@@ -560,14 +580,22 @@ public struct LibraryView: View {
             .foregroundColor(isSelected ? .white : BookStrideTheme.mutedSlate)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
-            )
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(BookStrideTheme.forestGreen)
+                        .matchedGeometryEffect(id: "LibraryTagPill", in: tagPillNamespace)
+                } else {
+                    Capsule()
+                        .fill(BookStrideTheme.cardLight)
+                        .overlay(
+                            Capsule()
+                                .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+                        )
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
         .fixedSize(horizontal: true, vertical: false)
     }
     

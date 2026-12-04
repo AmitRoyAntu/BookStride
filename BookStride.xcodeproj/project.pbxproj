@@ -107,6 +107,8 @@
 		A1000119 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000102 /* StudioTheme.swift */; };
 		A1000120 /* MotionPrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000103 /* MotionPrimitives.swift */; };
 		A1000121 /* AnimatedSegmentedPillBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000104 /* AnimatedSegmentedPillBar.swift */; };
+		A1000122 /* SharedBackupFolderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000105 /* SharedBackupFolderService.swift */; };
+		A1000123 /* SwiftDataBackupCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000106 /* SwiftDataBackupCoordinator.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -229,6 +231,8 @@
 		B1000102 /* StudioTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioTheme.swift; sourceTree = "<group>"; };
 		B1000103 /* MotionPrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionPrimitives.swift; sourceTree = "<group>"; };
 		B1000104 /* AnimatedSegmentedPillBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedSegmentedPillBar.swift; sourceTree = "<group>"; };
+		B1000105 /* SharedBackupFolderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedBackupFolderService.swift; sourceTree = "<group>"; };
+		B1000106 /* SwiftDataBackupCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftDataBackupCoordinator.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -335,6 +339,8 @@
 				B1000087 /* IncomingShareProcessor.swift */,
 				B1000091 /* QuoteScannerService.swift */,
 				B1000098 /* CoverImageOptimizer.swift */,
+				B1000105 /* SharedBackupFolderService.swift */,
+				B1000106 /* SwiftDataBackupCoordinator.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -714,6 +720,8 @@
 				A1000117 /* StudioTheme.swift in Sources */,
 				A1000120 /* MotionPrimitives.swift in Sources */,
 				A1000121 /* AnimatedSegmentedPillBar.swift in Sources */,
+				A1000122 /* SharedBackupFolderService.swift in Sources */,
+				A1000123 /* SwiftDataBackupCoordinator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
