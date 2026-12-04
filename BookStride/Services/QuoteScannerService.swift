@@ -7,9 +7,12 @@
 //
 
 import Foundation
+import CoreGraphics
 @preconcurrency import Vision
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// The result returned after processing a book page image.
@@ -97,6 +100,61 @@ public struct QuoteTextProcessor: Sendable {
         let cleaned = result.trimmingCharacters(in: .whitespacesAndNewlines)
         return (cleaned, detectedPageNumber)
     }
+    
+    /// Cleans OCR observations using bounding-box vertical gaps to preserve paragraph breaks
+    /// while stitching wrapped lines and hyphenated line breaks.
+    public static func cleanExtractedObservations(
+        _ observations: [(text: String, boundingBox: CGRect)]
+    ) -> (cleanedText: String, detectedPageNumber: Int?) {
+        let trimmedObs = observations
+            .map { (text: $0.text.trimmingCharacters(in: .whitespaces), boundingBox: $0.boundingBox) }
+            .filter { !$0.text.isEmpty }
+        
+        guard !trimmedObs.isEmpty else { return ("", nil) }
+        
+        var items = trimmedObs
+        var detectedPageNumber: Int? = nil
+        
+        if let first = items.first, let page = parsePageNumber(from: first.text) {
+            detectedPageNumber = page
+            items.removeFirst()
+        }
+        
+        if detectedPageNumber == nil, let last = items.last, let page = parsePageNumber(from: last.text) {
+            detectedPageNumber = page
+            items.removeLast()
+        }
+        
+        guard !items.isEmpty else { return ("", detectedPageNumber) }
+        
+        let heights = items.map { max(0.005, $0.boundingBox.height) }.sorted()
+        let medianHeight = heights[heights.count / 2]
+        
+        var result = ""
+        for i in 0..<items.count {
+            let current = items[i]
+            if result.isEmpty {
+                result = current.text
+                continue
+            }
+            
+            let prevBox = items[i - 1].boundingBox
+            // Vision coordinates: y=0 at bottom, y=1 at top
+            let verticalGap = max(0, prevBox.minY - current.boundingBox.maxY)
+            let isParagraphBreak = verticalGap > (medianHeight * 0.9)
+            
+            if result.hasSuffix("-") && !result.hasSuffix("--") {
+                result.removeLast()
+                result += current.text
+            } else if isParagraphBreak {
+                result += "\n\n" + current.text
+            } else {
+                result += " " + current.text
+            }
+        }
+        
+        return (result.trimmingCharacters(in: .whitespacesAndNewlines), detectedPageNumber)
+    }
 }
 
 /// Service that coordinates Vision OCR requests on background threads.
@@ -106,7 +164,11 @@ public final class QuoteScannerService: Sendable {
     public init() {}
     
     /// Performs text recognition on the given CGImage.
-    public func recognizeText(from cgImage: CGImage, orientation: CGImagePropertyOrientation = .up) async throws -> ScannedQuoteResult {
+    public func recognizeText(
+        from cgImage: CGImage,
+        orientation: CGImagePropertyOrientation = .up,
+        recognitionLanguages: [String]? = nil
+    ) async throws -> ScannedQuoteResult {
         return try await withCheckedThrowingContinuation { continuation in
             let request = VNRecognizeTextRequest { request, error in
                 if let error = error {
@@ -121,18 +183,19 @@ public final class QuoteScannerService: Sendable {
                 
                 // Sort observations by vertical top-to-bottom position (Vision coordinates: y=0 is bottom, y=1 is top)
                 let sortedObservations = observations.sorted { obs1, obs2 in
-                    obs1.boundingBox.origin.y > obs2.boundingBox.origin.y
+                    obs1.boundingBox.midY > obs2.boundingBox.midY
                 }
                 
-                let rawLines = sortedObservations.compactMap { observation in
-                    observation.topCandidates(1).first?.string
+                let obsPairs: [(text: String, boundingBox: CGRect)] = sortedObservations.compactMap { observation in
+                    guard let candidate = observation.topCandidates(1).first?.string else { return nil }
+                    return (candidate, observation.boundingBox)
                 }
                 
-                let (cleanedText, detectedPage) = QuoteTextProcessor.cleanExtractedLines(rawLines)
+                let (cleanedText, detectedPage) = QuoteTextProcessor.cleanExtractedObservations(obsPairs)
                 let result = ScannedQuoteResult(
                     fullText: cleanedText,
                     detectedPageNumber: detectedPage,
-                    lineCount: rawLines.count
+                    lineCount: obsPairs.count
                 )
                 continuation.resume(returning: result)
             }
@@ -140,12 +203,13 @@ public final class QuoteScannerService: Sendable {
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             
-            if #available(iOS 16.0, macOS 13.0, *) {
+            if let languages = recognitionLanguages, !languages.isEmpty {
+                request.recognitionLanguages = languages
+            } else if #available(iOS 16.0, macOS 13.0, *) {
                 request.automaticallyDetectsLanguage = true
+            } else {
+                request.recognitionLanguages = ["en-US"]
             }
-            
-            // Prioritize English and supported system languages
-            request.recognitionLanguages = ["en-US"]
             
             // Execute on background queue
             DispatchQueue.global(qos: .userInitiated).async {
@@ -161,12 +225,27 @@ public final class QuoteScannerService: Sendable {
     
     #if canImport(UIKit)
     /// Performs text recognition on the given UIImage.
-    public func recognizeText(from image: UIImage) async throws -> ScannedQuoteResult {
+    public func recognizeText(
+        from image: UIImage,
+        recognitionLanguages: [String]? = nil
+    ) async throws -> ScannedQuoteResult {
         guard let cgImage = image.cgImage else {
             throw NSError(domain: "BookStride.QuoteScanner", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not retrieve CGImage from provided photo."])
         }
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
-        return try await recognizeText(from: cgImage, orientation: orientation)
+        return try await recognizeText(from: cgImage, orientation: orientation, recognitionLanguages: recognitionLanguages)
+    }
+    #elseif canImport(AppKit)
+    /// Performs text recognition on the given NSImage.
+    public func recognizeText(
+        from image: NSImage,
+        recognitionLanguages: [String]? = nil
+    ) async throws -> ScannedQuoteResult {
+        var proposedRect = CGRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
+            throw NSError(domain: "BookStride.QuoteScanner", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not retrieve CGImage from provided image."])
+        }
+        return try await recognizeText(from: cgImage, orientation: .up, recognitionLanguages: recognitionLanguages)
     }
     #endif
 }

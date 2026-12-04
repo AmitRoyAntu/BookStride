@@ -69,5 +69,11 @@ public final class NotificationService: ObservableObject {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.reminderIdentifier])
     }
+    
+    public func hasPendingDailyReminder() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        return pending.contains { $0.identifier == Self.reminderIdentifier }
+    }
 }
 

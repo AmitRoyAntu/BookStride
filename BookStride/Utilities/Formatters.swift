@@ -64,15 +64,26 @@ public enum Formatters {
         return f
     }()
     
-    public static func preferredDurationStyle() -> DurationStyle {
-        let raw = UserDefaults.standard.string(forKey: "bookstride_preferred_duration_style") ??
-                  UserDefaults.standard.string(forKey: "BookStride_preferred_duration_style") ??
-                  UserDefaults.standard.string(forKey: "readflow_preferred_duration_style") ?? "full"
-        switch raw {
+    public static let preferredDurationStyleKey = "BookStride_preferred_duration_style"
+    
+    public static func durationStyle(from rawValue: String) -> DurationStyle {
+        switch rawValue {
         case "short": return .short
         case "compact": return .compact
         default: return .full
         }
+    }
+    
+    public static func preferredDurationStyle() -> DurationStyle {
+        let raw = UserDefaults.standard.string(forKey: preferredDurationStyleKey) ??
+                  UserDefaults.standard.string(forKey: "bookstride_preferred_duration_style") ??
+                  UserDefaults.standard.string(forKey: "readflow_preferred_duration_style") ?? "full"
+        return durationStyle(from: raw)
+    }
+    
+    public static func formatPreferredDuration(seconds: Int, overrideRawStyle: String? = nil) -> String {
+        let style = overrideRawStyle.map(durationStyle(from:)) ?? preferredDurationStyle()
+        return formatDuration(seconds: seconds, style: style)
     }
     
     /// Formats seconds into a human-readable duration string.

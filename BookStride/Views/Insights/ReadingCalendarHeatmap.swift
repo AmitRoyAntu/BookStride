@@ -327,8 +327,22 @@ public struct ReadingCalendarHeatmap: View {
     
     @ViewBuilder
     private func dayDetailCard(point: HeatmapDayPoint) -> some View {
-        let daySessions = sessions.filter { s in
-            calendar.isDate(s.startedAt, inSameDayAs: point.date)
+        let daySessionsWithSeconds: [(session: ReadingSessionDTO, secondsOnDay: Int)] = sessions.compactMap { s in
+            guard s.status == SessionStatus.completed.rawValue else { return nil }
+            let activeSec = s.activeSeconds
+            guard activeSec > 0 else { return nil }
+            let end = s.endedAt ?? s.startedAt.addingTimeInterval(Double(activeSec))
+            let allocations = DateUtilities.splitSessionAcrossDays(
+                startedAt: s.startedAt,
+                endedAt: end,
+                activeSeconds: activeSec,
+                calendar: calendar
+            )
+            guard let alloc = allocations.first(where: { calendar.isDate($0.date, inSameDayAs: point.date) }),
+                  alloc.activeSeconds > 0 else {
+                return nil
+            }
+            return (s, alloc.activeSeconds)
         }
         let dayEntries = journalEntries.filter { j in
             calendar.isDate(j.createdAt, inSameDayAs: point.date)
@@ -392,14 +406,15 @@ public struct ReadingCalendarHeatmap: View {
             }
             
             // Detailed Sessions List for this day
-            if !daySessions.isEmpty {
+            if !daySessionsWithSeconds.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Sessions on this day")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(BookStrideTheme.deepCharcoal)
                     
-                    ForEach(daySessions) { s in
+                    ForEach(daySessionsWithSeconds, id: \.session.id) { item in
+                        let s = item.session
                         let book = books.first(where: { $0.id == s.bookId })
                         let dotColor = BookStrideTheme.bookCoverColors[book?.coverColorHex ?? "forest"] ?? BookStrideTheme.forestGreen
                         HStack(spacing: 10) {
@@ -421,7 +436,7 @@ public struct ReadingCalendarHeatmap: View {
                             
                             Spacer()
                             
-                            Text(Formatters.formatDuration(seconds: s.activeSeconds, style: .short))
+                            Text(Formatters.formatPreferredDuration(seconds: item.secondsOnDay))
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(BookStrideTheme.deepCharcoal)
                         }

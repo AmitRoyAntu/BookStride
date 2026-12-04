@@ -9,15 +9,21 @@ import SwiftUI
 
 public struct BookCardView: View {
     public var book: Book
+    public var onStartReading: (() -> Void)?
+    public var onUpdateProgress: (() -> Void)?
     public var onMarkFinished: () -> Void
     public var onDelete: () -> Void
     
     public init(
         book: Book,
+        onStartReading: (() -> Void)? = nil,
+        onUpdateProgress: (() -> Void)? = nil,
         onMarkFinished: @escaping () -> Void,
         onDelete: @escaping () -> Void
     ) {
         self.book = book
+        self.onStartReading = onStartReading
+        self.onUpdateProgress = onUpdateProgress
         self.onMarkFinished = onMarkFinished
         self.onDelete = onDelete
     }
@@ -84,6 +90,22 @@ public struct BookCardView: View {
         }
         .frame(width: LayoutConstants.bookGridCardWidth)
         .contextMenu {
+            if let onStartReading {
+                Button {
+                    onStartReading()
+                } label: {
+                    Label("Start Reading Session", systemImage: "play.circle")
+                }
+            }
+            
+            if let onUpdateProgress {
+                Button {
+                    onUpdateProgress()
+                } label: {
+                    Label("Update Page Progress", systemImage: "bookmark")
+                }
+            }
+            
             if book.status != .finished {
                 Button {
                     onMarkFinished()

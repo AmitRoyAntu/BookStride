@@ -19,7 +19,12 @@ public struct BookshelfWidthPreferenceKey: PreferenceKey {
 public struct WoodenBookshelfView: View {
     public let books: [Book]
     public var availableWidth: CGFloat?
+    public var groupByStatus: Bool
     public var onSelectBook: (Book) -> Void
+    public var onStartReading: ((Book) -> Void)?
+    public var onUpdateProgress: ((Book) -> Void)?
+    public var onMarkFinished: ((Book) -> Void)?
+    public var onDeleteBook: ((Book) -> Void)?
     
     @Environment(\.colorScheme) private var colorScheme
     @State private var measuredWidth: CGFloat = 800
@@ -27,11 +32,21 @@ public struct WoodenBookshelfView: View {
     public init(
         books: [Book],
         availableWidth: CGFloat? = nil,
-        onSelectBook: @escaping (Book) -> Void = { _ in }
+        groupByStatus: Bool = false,
+        onSelectBook: @escaping (Book) -> Void = { _ in },
+        onStartReading: ((Book) -> Void)? = nil,
+        onUpdateProgress: ((Book) -> Void)? = nil,
+        onMarkFinished: ((Book) -> Void)? = nil,
+        onDeleteBook: ((Book) -> Void)? = nil
     ) {
         self.books = books
         self.availableWidth = availableWidth
+        self.groupByStatus = groupByStatus
         self.onSelectBook = onSelectBook
+        self.onStartReading = onStartReading
+        self.onUpdateProgress = onUpdateProgress
+        self.onMarkFinished = onMarkFinished
+        self.onDeleteBook = onDeleteBook
     }
     
     private var effectiveWidth: CGFloat {
@@ -91,6 +106,31 @@ public struct WoodenBookshelfView: View {
             if books.isEmpty {
                 emptyBookshelfView
                     .frame(minHeight: 280)
+            } else if groupByStatus {
+                let statusOrder: [ReadingStatus] = [.currentlyReading, .wantToRead, .finished, .abandoned]
+                ForEach(statusOrder) { status in
+                    let groupBooks = books.filter { $0.status == status }
+                    if !groupBooks.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 6) {
+                                Image(systemName: status.iconName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(BookStrideTheme.forestGreen)
+                                Text("\(status.rawValue) (\(groupBooks.count))")
+                                    .font(.system(.subheadline, design: .serif, weight: .bold))
+                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                            }
+                            .padding(.horizontal, 14)
+                            
+                            let shelves = organizeShelves(books: groupBooks, availableWidth: effectiveWidth)
+                            VStack(spacing: 34) {
+                                ForEach(Array(shelves.enumerated()), id: \.offset) { index, rowBooks in
+                                    shelfRow(books: rowBooks, shelfIndex: index)
+                                }
+                            }
+                        }
+                    }
+                }
             } else {
                 let shelves = organizeShelves(books: books, availableWidth: effectiveWidth)
                 ForEach(Array(shelves.enumerated()), id: \.offset) { index, rowBooks in
@@ -166,9 +206,14 @@ public struct WoodenBookshelfView: View {
                 bookendView(isLeft: true)
                 
                 ForEach(books) { book in
-                    BookSpineView(book: book) {
-                        onSelectBook(book)
-                    }
+                    BookSpineView(
+                        book: book,
+                        onSelect: { onSelectBook(book) },
+                        onStartReading: onStartReading.map { cb in { cb(book) } },
+                        onUpdateProgress: onUpdateProgress.map { cb in { cb(book) } },
+                        onMarkFinished: onMarkFinished.map { cb in { cb(book) } },
+                        onDelete: onDeleteBook.map { cb in { cb(book) } }
+                    )
                 }
                 
                 // Right decorative brass bookend hugging the books upright

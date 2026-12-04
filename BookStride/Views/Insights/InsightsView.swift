@@ -14,6 +14,7 @@ public struct InsightsView: View {
     @Query private var allJournalEntries: [JournalEntry]
     @Query private var goals: [ReadingGoal]
     
+    @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     @State private var selectedFilter: TimeFilter = .last30Days
     @State private var showingFullSessionHistory: Bool = false
     
@@ -48,7 +49,10 @@ public struct InsightsView: View {
                 coverIcon: b.coverIcon,
                 totalPages: b.totalPages,
                 currentPage: b.currentPage,
-                status: b.statusRawValue
+                status: b.statusRawValue,
+                startDate: b.startDate,
+                finishDate: b.finishDate,
+                rating: b.rating
             )
         }
         
@@ -96,11 +100,22 @@ public struct InsightsView: View {
                 readingWrappedShowcaseCard
                     .padding(.horizontal, 24)
                 
+                // Yearly Reading Challenge Card (when configured)
+                if let yearlyTarget = goals.first?.yearlyBookTarget, yearlyTarget > 0 {
+                    let yearlyProgress = ReadingStatisticsService.computeYearlyChallengeProgress(
+                        books: bookDTOs,
+                        sessions: sessionDTOs,
+                        targetBooks: yearlyTarget
+                    )
+                    YearlyReadingChallengeCard(progress: yearlyProgress)
+                        .padding(.horizontal, 24)
+                }
+                
                 // 1. Primary Metrics Grid
                 LazyVGrid(columns: LayoutConstants.dashboardColumns, spacing: 16) {
                     MetricCard(
                         title: "Total Reading Time",
-                        value: Formatters.formatDuration(seconds: analytics.summary.totalReadingSeconds, style: .full),
+                        value: Formatters.formatPreferredDuration(seconds: analytics.summary.totalReadingSeconds, overrideRawStyle: durationStyleRaw),
                         subtitle: "Filter: \(selectedFilter.rawValue)",
                         iconName: "clock.fill",
                         accentColor: BookStrideTheme.forestGreen
@@ -108,7 +123,7 @@ public struct InsightsView: View {
                     
                     MetricCard(
                         title: "Reading Today",
-                        value: Formatters.formatDuration(seconds: analytics.summary.readingSecondsToday, style: .short),
+                        value: Formatters.formatPreferredDuration(seconds: analytics.summary.readingSecondsToday, overrideRawStyle: durationStyleRaw),
                         subtitle: "Goal: \(dailyGoalMinutes)m",
                         iconName: "sun.max.fill",
                         accentColor: BookStrideTheme.forestGreen
@@ -116,7 +131,7 @@ public struct InsightsView: View {
                     
                     MetricCard(
                         title: "This Week",
-                        value: Formatters.formatDuration(seconds: analytics.summary.readingSecondsThisWeek, style: .short),
+                        value: Formatters.formatPreferredDuration(seconds: analytics.summary.readingSecondsThisWeek, overrideRawStyle: durationStyleRaw),
                         subtitle: "Active local week",
                         iconName: "calendar.badge.clock",
                         accentColor: BookStrideTheme.forestGreenLight
@@ -124,7 +139,7 @@ public struct InsightsView: View {
                     
                     MetricCard(
                         title: "This Month",
-                        value: Formatters.formatDuration(seconds: analytics.summary.readingSecondsThisMonth, style: .short),
+                        value: Formatters.formatPreferredDuration(seconds: analytics.summary.readingSecondsThisMonth, overrideRawStyle: durationStyleRaw),
                         subtitle: "Active local month",
                         iconName: "calendar",
                         accentColor: BookStrideTheme.forestGreenLight
@@ -149,7 +164,7 @@ public struct InsightsView: View {
                     MetricCard(
                         title: "Sessions Completed",
                         value: "\(analytics.summary.totalSessionsCount)",
-                        subtitle: "Avg: \(Formatters.formatDuration(seconds: analytics.summary.averageSessionSeconds, style: .short)) / session",
+                        subtitle: "Avg: \(Formatters.formatPreferredDuration(seconds: analytics.summary.averageSessionSeconds, overrideRawStyle: durationStyleRaw)) / session",
                         iconName: "book.pages.fill",
                         accentColor: BookStrideTheme.forestGreen
                     )
@@ -157,7 +172,7 @@ public struct InsightsView: View {
                     MetricCard(
                         title: "Pages Turned",
                         value: "\(analytics.summary.totalPagesRead)",
-                        subtitle: "\(analytics.summary.totalBooksFinishedCount) books finished",
+                        subtitle: "\(analytics.summary.booksFinishedInPeriodCount) books finished",
                         iconName: "text.book.closed.fill",
                         accentColor: BookStrideTheme.forestGreen
                     )

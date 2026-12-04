@@ -13,6 +13,7 @@ public struct SessionHistoryView: View {
     @Query(sort: \ReadingSession.startedAt, order: .reverse)
     private var allSessions: [ReadingSession]
     
+    @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     @State private var showingAddSessionSheet: Bool = false
     @State private var searchText: String = ""
     
@@ -77,7 +78,7 @@ public struct SessionHistoryView: View {
                                     Spacer()
                                     
                                     let totalDaySeconds = group.sessions.reduce(0) { $0 + $1.activeDurationSeconds }
-                                    Text(Formatters.formatDuration(seconds: totalDaySeconds, style: .short))
+                                    Text(Formatters.formatPreferredDuration(seconds: totalDaySeconds, overrideRawStyle: durationStyleRaw))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundColor(BookStrideTheme.forestGreen)
                                 }

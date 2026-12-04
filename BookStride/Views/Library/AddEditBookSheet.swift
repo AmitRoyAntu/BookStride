@@ -354,6 +354,7 @@ public struct AddEditBookSheet: View {
         }
         
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
         dismiss()
     }
 }

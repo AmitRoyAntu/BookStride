@@ -12,6 +12,7 @@ public struct SessionRowView: View {
     @Environment(\.modelContext) private var modelContext
     public var session: ReadingSession
     
+    @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     @State private var showingEditSheet: Bool = false
     @State private var showingDeleteAlert: Bool = false
     
@@ -78,12 +79,12 @@ public struct SessionRowView: View {
             
             // Duration Badge
             VStack(alignment: .trailing, spacing: 4) {
-                Text(Formatters.formatDuration(seconds: session.activeDurationSeconds, style: .short))
+                Text(Formatters.formatPreferredDuration(seconds: session.activeDurationSeconds, overrideRawStyle: durationStyleRaw))
                     .font(.system(.subheadline, design: .serif, weight: .bold))
                     .foregroundColor(BookStrideTheme.forestGreen)
                 
                 if session.pausedDurationSeconds > 0 {
-                    Text("Paused \(Formatters.formatDuration(seconds: session.pausedDurationSeconds, style: .short))")
+                    Text("Paused \(Formatters.formatPreferredDuration(seconds: session.pausedDurationSeconds, overrideRawStyle: durationStyleRaw))")
                         .font(.caption2)
                         .foregroundColor(BookStrideTheme.mutedSlate)
                 }
@@ -111,6 +112,7 @@ public struct SessionRowView: View {
             Button("Delete Session", role: .destructive) {
                 modelContext.delete(session)
                 try? modelContext.save()
+                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
             }
             Button("Cancel", role: .cancel) {}
         } message: {

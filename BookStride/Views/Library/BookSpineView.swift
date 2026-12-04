@@ -11,12 +11,27 @@ import SwiftUI
 public struct BookSpineView: View {
     public let book: Book
     public var onSelect: () -> Void
+    public var onStartReading: (() -> Void)?
+    public var onUpdateProgress: (() -> Void)?
+    public var onMarkFinished: (() -> Void)?
+    public var onDelete: (() -> Void)?
     
     @State private var isHovered: Bool = false
     
-    public init(book: Book, onSelect: @escaping () -> Void = {}) {
+    public init(
+        book: Book,
+        onSelect: @escaping () -> Void = {},
+        onStartReading: (() -> Void)? = nil,
+        onUpdateProgress: (() -> Void)? = nil,
+        onMarkFinished: (() -> Void)? = nil,
+        onDelete: (() -> Void)? = nil
+    ) {
         self.book = book
         self.onSelect = onSelect
+        self.onStartReading = onStartReading
+        self.onUpdateProgress = onUpdateProgress
+        self.onMarkFinished = onMarkFinished
+        self.onDelete = onDelete
     }
     
     // Dynamic height with organic variance based on book title hash
@@ -159,6 +174,16 @@ public struct BookSpineView: View {
                                 .font(.system(size: 7))
                                 .foregroundStyle(foilGradient)
                                 .padding(.bottom, 28)
+                        } else if book.status == .currentlyReading && book.progressFraction > 0 {
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.black.opacity(0.3))
+                                    .frame(width: spineWidth * 0.52, height: 3)
+                                Capsule()
+                                    .fill(foilGradient)
+                                    .frame(width: max(3, spineWidth * 0.52 * CGFloat(book.progressFraction)), height: 3)
+                            }
+                            .padding(.bottom, 28)
                         } else {
                             Rectangle()
                                 .fill(foilGradient.opacity(0.6))
@@ -190,11 +215,48 @@ public struct BookSpineView: View {
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
-        #if os(macOS)
         .onHover { hovering in
             isHovered = hovering
         }
-        #endif
+        .contextMenu {
+            Button {
+                onSelect()
+            } label: {
+                Label("View Book Details", systemImage: "info.circle")
+            }
+            
+            if let onStartReading {
+                Button {
+                    onStartReading()
+                } label: {
+                    Label("Start Reading Session", systemImage: "play.circle")
+                }
+            }
+            
+            if let onUpdateProgress {
+                Button {
+                    onUpdateProgress()
+                } label: {
+                    Label("Update Page Progress", systemImage: "bookmark")
+                }
+            }
+            
+            if book.status != .finished, let onMarkFinished {
+                Button {
+                    onMarkFinished()
+                } label: {
+                    Label("Mark as Finished", systemImage: "checkmark.circle")
+                }
+            }
+            
+            if let onDelete {
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Label("Delete Book", systemImage: "trash")
+                }
+            }
+        }
     }
     
     // Rotated Title: Supports 1 or 2 lines cleanly without overflowing

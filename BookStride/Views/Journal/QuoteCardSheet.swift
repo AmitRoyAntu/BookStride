@@ -367,6 +367,18 @@ public struct QuoteCardSheet: View {
                 showingErrorAlert = true
             }
         }
+        #elseif canImport(AppKit)
+        let filename = "BookStride_Quote_\(Int(Date().timeIntervalSince1970))"
+        if let fileURL = WrappedCardRenderer.saveTemporaryPNG(image: image, filename: filename) {
+            MacFileExportPresenter.saveFiles([fileURL]) { saved in
+                if saved {
+                    showToast("Quote card saved!")
+                }
+            }
+        } else {
+            errorMessage = "Failed to prepare quote card image."
+            showingErrorAlert = true
+        }
         #endif
     }
     
@@ -379,8 +391,12 @@ public struct QuoteCardSheet: View {
         
         let filename = "BookStride_Quote_\(Int(Date().timeIntervalSince1970))"
         if let fileURL = WrappedCardRenderer.saveTemporaryPNG(image: image, filename: filename) {
+            #if canImport(UIKit)
             self.shareImageURL = fileURL
             self.showingShareSheet = true
+            #elseif canImport(AppKit)
+            MacFileExportPresenter.shareItems([fileURL])
+            #endif
         } else {
             errorMessage = "Failed to prepare card for sharing."
             showingErrorAlert = true
@@ -394,10 +410,8 @@ public struct QuoteCardSheet: View {
             return
         }
         
-        #if canImport(UIKit)
-        UIPasteboard.general.image = image
+        PlatformClipboard.copyImage(image)
         showToast("Image copied to clipboard!")
-        #endif
     }
     
     private func showToast(_ message: String) {

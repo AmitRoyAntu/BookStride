@@ -172,26 +172,46 @@ public enum BookImportService {
             $0.fileName.contains("encryption.xml") || $0.fileName.contains("rights.xml")
         })
         
-        // 2. Find OPF package document
-        var opfXML: String? = nil
-        
-        // Look for .opf entry
-        if let opfEntry = entries.first(where: { $0.fileName.lowercased().hasSuffix(".opf") }) {
-            if let decompressed = extractEntryData(entry: opfEntry, from: data) {
-                opfXML = String(data: decompressed, encoding: .utf8) ?? String(data: decompressed, encoding: .isoLatin1)
-            }
+        // 2. Locate OPF package document via META-INF/container.xml, falling back to first .opf entry
+        var opfEntry: ZipEntryHeader? = nil
+        if let containerEntry = entries.first(where: { $0.fileName.lowercased() == "meta-inf/container.xml" }),
+           let containerData = extractEntryData(entry: containerEntry, from: data),
+           let containerXML = String(data: containerData, encoding: .utf8) ?? String(data: containerData, encoding: .isoLatin1),
+           let rootPath = parseContainerRootfilePath(xml: containerXML) {
+            let normalizedRoot = rootPath.removingPercentEncoding ?? rootPath
+            opfEntry = entries.first(where: { $0.fileName == normalizedRoot })
+                ?? entries.first(where: { $0.fileName.caseInsensitiveCompare(normalizedRoot) == .orderedSame })
+        }
+        if opfEntry == nil {
+            opfEntry = entries.first(where: { $0.fileName.lowercased().hasSuffix(".opf") })
         }
         
-        // 3. Extract metadata from OPF or fallback
+        var opfXML: String? = nil
+        if let opfEntry, let decompressed = extractEntryData(entry: opfEntry, from: data) {
+            opfXML = String(data: decompressed, encoding: .utf8) ?? String(data: decompressed, encoding: .isoLatin1)
+        }
+        
+        // 3. Extract metadata and optional cover image from OPF
         var title = ""
         var author = ""
         var description: String? = nil
+        var coverImageData: Data? = nil
         
         if let xml = opfXML {
             let tags = parseXMLTags(xml: xml)
             title = tags.title ?? ""
             author = tags.author ?? ""
             description = tags.description
+            
+            if let opfPath = opfEntry?.fileName,
+               let coverHref = parseCoverImageHref(opfXML: xml) {
+                let resolvedCoverPath = resolveRelativePath(coverHref, relativeTo: opfPath)
+                let decodedCoverPath = resolvedCoverPath.removingPercentEncoding ?? resolvedCoverPath
+                if let coverEntry = entries.first(where: { $0.fileName == decodedCoverPath })
+                    ?? entries.first(where: { $0.fileName.caseInsensitiveCompare(decodedCoverPath) == .orderedSame }) {
+                    coverImageData = extractEntryData(entry: coverEntry, from: data)
+                }
+            }
         }
         
         if title.isEmpty {
@@ -203,7 +223,7 @@ public enum BookImportService {
             author: author,
             totalPages: nil, // EPUBs are reflowable; readers track progress or adjust pages
             bookDescription: description,
-            coverImageData: nil,
+            coverImageData: coverImageData,
             format: .epub,
             fileName: fileName,
             isDRMProtected: hasEncryption
@@ -268,14 +288,16 @@ public enum BookImportService {
     
     public static func parseXMLTags(xml: String) -> (title: String?, author: String?, description: String?) {
         func extract(tag: String) -> String? {
-            let pattern = "<\(tag)[^>]*>([^<]+)</\(tag)>"
+            let pattern = "<\(tag)(?:\\s[^>]*)?>(.*?)</\(tag)>"
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
                 return nil
             }
             let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
             if let match = regex.firstMatch(in: xml, options: [], range: range),
                let tagRange = Range(match.range(at: 1), in: xml) {
-                return String(xml[tagRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let raw = String(xml[tagRange])
+                let cleaned = cleanXMLText(raw)
+                return cleaned.isEmpty ? nil : cleaned
             }
             return nil
         }
@@ -287,6 +309,138 @@ public enum BookImportService {
         return (title, author, desc)
     }
     
+    private static func cleanXMLText(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<![CDATA[", with: "")
+            .replacingOccurrences(of: "]]>", with: "")
+        
+        func decodeCommonEntities(_ input: String) -> String {
+            let entities: [(String, String)] = [
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&quot;", "\""),
+                ("&apos;", "'"),
+                ("&#39;", "'"),
+                ("&#x27;", "'"),
+                ("&nbsp;", " "),
+                ("&mdash;", "—"),
+                ("&ndash;", "–"),
+                ("&rsquo;", "’"),
+                ("&lsquo;", "‘"),
+                ("&rdquo;", "”"),
+                ("&ldquo;", "“"),
+                ("&hellip;", "…"),
+                ("&amp;", "&")
+            ]
+            var out = input
+            for (entity, replacement) in entities {
+                out = out.replacingOccurrences(of: entity, with: replacement)
+            }
+            return out
+        }
+        
+        // 1. XML-unescape first (handles HTML escaped inside <dc:description>, e.g. &lt;p&gt;)
+        text = decodeCommonEntities(text)
+        
+        // 2. Strip HTML tags and normalize paragraph/line breaks
+        text = text
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        
+        // 3. Decode any remaining HTML entities (e.g. &amp;amp; inside escaped HTML)
+        text = decodeCommonEntities(text)
+        
+        return text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    
+    private static func parseContainerRootfilePath(xml: String) -> String? {
+        let pattern = "<rootfile[^>]*\\bfull-path=[\"']([^\"']+)[\"']"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
+        if let match = regex.firstMatch(in: xml, options: [], range: range),
+           let pathRange = Range(match.range(at: 1), in: xml) {
+            return String(xml[pathRange])
+        }
+        return nil
+    }
+    
+    private static func parseCoverImageHref(opfXML: String) -> String? {
+        // Check EPUB 3: <item ... properties="...cover-image..." ... href="..."/>
+        if let itemRegex = try? NSRegularExpression(pattern: "<item\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            let fullRange = NSRange(opfXML.startIndex..<opfXML.endIndex, in: opfXML)
+            let matches = itemRegex.matches(in: opfXML, options: [], range: fullRange)
+            
+            for match in matches {
+                guard let tagRange = Range(match.range, in: opfXML) else { continue }
+                let tag = String(opfXML[tagRange])
+                if let props = extractAttribute("properties", from: tag),
+                   props.split(separator: " ").contains(where: { $0.caseInsensitiveCompare("cover-image") == .orderedSame }),
+                   let href = extractAttribute("href", from: tag) {
+                    return href
+                }
+            }
+            
+            // Check EPUB 2: <meta name="cover" content="COVER_ID"/> -> <item id="COVER_ID" href="..."/>
+            if let metaRegex = try? NSRegularExpression(pattern: "<meta\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+                let metaMatches = metaRegex.matches(in: opfXML, options: [], range: fullRange)
+                var coverItemId: String? = nil
+                for match in metaMatches {
+                    guard let tagRange = Range(match.range, in: opfXML) else { continue }
+                    let tag = String(opfXML[tagRange])
+                    if extractAttribute("name", from: tag)?.caseInsensitiveCompare("cover") == .orderedSame,
+                       let content = extractAttribute("content", from: tag), !content.isEmpty {
+                        coverItemId = content
+                        break
+                    }
+                }
+                
+                if let coverId = coverItemId {
+                    for match in matches {
+                        guard let tagRange = Range(match.range, in: opfXML) else { continue }
+                        let tag = String(opfXML[tagRange])
+                        if extractAttribute("id", from: tag) == coverId,
+                           let href = extractAttribute("href", from: tag) {
+                            return href
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+    
+    private static func extractAttribute(_ name: String, from tag: String) -> String? {
+        let pattern = "\\b\(name)\\s*=\\s*[\"']([^\"']+)[\"']"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(tag.startIndex..<tag.endIndex, in: tag)
+        if let match = regex.firstMatch(in: tag, options: [], range: range),
+           let valRange = Range(match.range(at: 1), in: tag) {
+            return String(tag[valRange])
+        }
+        return nil
+    }
+    
+    private static func resolveRelativePath(_ href: String, relativeTo baseFilePath: String) -> String {
+        let baseDir = (baseFilePath as NSString).deletingLastPathComponent
+        let combined = baseDir.isEmpty ? href : (baseDir as NSString).appendingPathComponent(href)
+        var components: [String] = []
+        for part in combined.components(separatedBy: "/") {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                if !components.isEmpty { components.removeLast() }
+            } else {
+                components.append(part)
+            }
+        }
+        return components.joined(separator: "/")
+    }
+    
     public struct ZipEntryHeader {
         public let fileName: String
         public let compressionMethod: UInt16
@@ -296,6 +450,12 @@ public enum BookImportService {
     }
     
     public static func parseZipEntries(data: Data) -> [ZipEntryHeader] {
+        // Prefer Central Directory parsing so archives using bit-3 Data Descriptors parse accurately
+        let cdEntries = parseZipEntriesFromCentralDirectory(data: data)
+        if !cdEntries.isEmpty {
+            return cdEntries
+        }
+        
         var entries: [ZipEntryHeader] = []
         var offset = 0
         let totalCount = data.count
@@ -305,24 +465,14 @@ public enum BookImportService {
             
             while offset + 30 <= totalCount {
                 // Check local file header signature 0x04034b50 (PK\003\004)
-                let sig = UInt32(bytes[offset]) |
-                          (UInt32(bytes[offset + 1]) << 8) |
-                          (UInt32(bytes[offset + 2]) << 16) |
-                          (UInt32(bytes[offset + 3]) << 24)
-                
+                let sig = readUInt32LE(bytes, offset: offset)
                 guard sig == 0x04034b50 else { break }
                 
-                let method = UInt16(bytes[offset + 8]) | (UInt16(bytes[offset + 9]) << 8)
-                let compSize = Int(UInt32(bytes[offset + 18]) |
-                                   (UInt32(bytes[offset + 19]) << 8) |
-                                   (UInt32(bytes[offset + 20]) << 16) |
-                                   (UInt32(bytes[offset + 21]) << 24))
-                let uncompSize = Int(UInt32(bytes[offset + 22]) |
-                                     (UInt32(bytes[offset + 23]) << 8) |
-                                     (UInt32(bytes[offset + 24]) << 16) |
-                                     (UInt32(bytes[offset + 25]) << 24))
-                let nameLen = Int(UInt16(bytes[offset + 26]) | (UInt16(bytes[offset + 27]) << 8))
-                let extraLen = Int(UInt16(bytes[offset + 28]) | (UInt16(bytes[offset + 29]) << 8))
+                let method = readUInt16LE(bytes, offset: offset + 8)
+                let compSize = Int(readUInt32LE(bytes, offset: offset + 18))
+                let uncompSize = Int(readUInt32LE(bytes, offset: offset + 22))
+                let nameLen = Int(readUInt16LE(bytes, offset: offset + 26))
+                let extraLen = Int(readUInt16LE(bytes, offset: offset + 28))
                 
                 let nameOffset = offset + 30
                 guard nameOffset + nameLen <= totalCount else { break }
@@ -331,6 +481,8 @@ public enum BookImportService {
                 let fileName = String(data: nameData, encoding: .utf8) ?? ""
                 
                 let dataStart = nameOffset + nameLen + extraLen
+                guard dataStart <= totalCount else { break }
+                
                 entries.append(
                     ZipEntryHeader(
                         fileName: fileName,
@@ -346,6 +498,86 @@ public enum BookImportService {
         }
         
         return entries
+    }
+    
+    private static func parseZipEntriesFromCentralDirectory(data: Data) -> [ZipEntryHeader] {
+        let totalCount = data.count
+        guard totalCount >= 22 else { return [] }
+        
+        var entries: [ZipEntryHeader] = []
+        data.withUnsafeBytes { rawBuffer in
+            guard let bytes = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            
+            // Search backwards for End of Central Directory (0x06054b50)
+            let minOffset = max(0, totalCount - 65557)
+            var eocdOffset: Int? = nil
+            var pos = totalCount - 22
+            while pos >= minOffset {
+                if readUInt32LE(bytes, offset: pos) == 0x06054b50 {
+                    eocdOffset = pos
+                    break
+                }
+                pos -= 1
+            }
+            
+            guard let eocd = eocdOffset else { return }
+            let cdSize = Int(readUInt32LE(bytes, offset: eocd + 12))
+            let cdOffset = Int(readUInt32LE(bytes, offset: eocd + 16))
+            guard cdOffset >= 0, cdSize > 0, cdOffset + cdSize <= totalCount else { return }
+            
+            var offset = cdOffset
+            let cdEnd = cdOffset + cdSize
+            while offset + 46 <= cdEnd {
+                let sig = readUInt32LE(bytes, offset: offset)
+                guard sig == 0x02014b50 else { break }
+                
+                let method = readUInt16LE(bytes, offset: offset + 10)
+                let compSize = Int(readUInt32LE(bytes, offset: offset + 20))
+                let uncompSize = Int(readUInt32LE(bytes, offset: offset + 24))
+                let nameLen = Int(readUInt16LE(bytes, offset: offset + 28))
+                let extraLen = Int(readUInt16LE(bytes, offset: offset + 30))
+                let commentLen = Int(readUInt16LE(bytes, offset: offset + 32))
+                let localHeaderOffset = Int(readUInt32LE(bytes, offset: offset + 42))
+                
+                let nameStart = offset + 46
+                guard nameStart + nameLen <= cdEnd else { break }
+                let nameData = Data(bytes: bytes.advanced(by: nameStart), count: nameLen)
+                let fileName = String(data: nameData, encoding: .utf8) ?? ""
+                
+                if localHeaderOffset >= 0,
+                   localHeaderOffset + 30 <= totalCount,
+                   readUInt32LE(bytes, offset: localHeaderOffset) == 0x04034b50 {
+                    let localNameLen = Int(readUInt16LE(bytes, offset: localHeaderOffset + 26))
+                    let localExtraLen = Int(readUInt16LE(bytes, offset: localHeaderOffset + 28))
+                    let dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+                    if dataStart + compSize <= totalCount {
+                        entries.append(
+                            ZipEntryHeader(
+                                fileName: fileName,
+                                compressionMethod: method,
+                                compressedSize: compSize,
+                                uncompressedSize: uncompSize,
+                                dataOffset: dataStart
+                            )
+                        )
+                    }
+                }
+                
+                offset = nameStart + nameLen + extraLen + commentLen
+            }
+        }
+        return entries
+    }
+    
+    private static func readUInt16LE(_ bytes: UnsafePointer<UInt8>, offset: Int) -> UInt16 {
+        UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+    }
+    
+    private static func readUInt32LE(_ bytes: UnsafePointer<UInt8>, offset: Int) -> UInt32 {
+        UInt32(bytes[offset]) |
+        (UInt32(bytes[offset + 1]) << 8) |
+        (UInt32(bytes[offset + 2]) << 16) |
+        (UInt32(bytes[offset + 3]) << 24)
     }
     
     public static func extractEntryData(entry: ZipEntryHeader, from archive: Data) -> Data? {

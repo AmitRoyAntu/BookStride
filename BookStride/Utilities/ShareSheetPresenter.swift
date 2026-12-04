@@ -237,4 +237,81 @@ public struct DocumentExportPickerSheet: UIViewControllerRepresentable {
         }
     }
 }
+#elseif canImport(AppKit)
+public enum MacFileExportPresenter {
+    @MainActor
+    public static func saveFiles(_ urls: [URL], completion: @escaping (Bool) -> Void) {
+        guard !urls.isEmpty else {
+            completion(false)
+            return
+        }
+        
+        if urls.count == 1, let sourceURL = urls.first {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = sourceURL.lastPathComponent
+            panel.canCreateDirectories = true
+            panel.begin { response in
+                guard response == .OK, let destURL = panel.url else {
+                    completion(false)
+                    return
+                }
+                do {
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.copyItem(at: sourceURL, to: destURL)
+                    completion(true)
+                } catch {
+                    completion(false)
+                }
+            }
+        } else {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.prompt = "Export Files"
+            panel.message = "Choose a destination folder for the exported spreadsheets."
+            panel.begin { response in
+                guard response == .OK, let folderURL = panel.url else {
+                    completion(false)
+                    return
+                }
+                do {
+                    for sourceURL in urls {
+                        let destURL = folderURL.appendingPathComponent(sourceURL.lastPathComponent)
+                        if FileManager.default.fileExists(atPath: destURL.path) {
+                            try FileManager.default.removeItem(at: destURL)
+                        }
+                        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+                    }
+                    completion(true)
+                } catch {
+                    completion(false)
+                }
+            }
+        }
+    }
+    
+    @MainActor
+    public static func shareItems(_ items: [Any]) {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let view = window.contentView else { return }
+        let picker = NSSharingServicePicker(items: items)
+        let rect = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        picker.show(relativeTo: rect, of: view, preferredEdge: .minY)
+    }
+}
 #endif
+
+public enum PlatformClipboard {
+    @MainActor
+    public static func copyImage(_ image: PlatformImage) {
+        #if canImport(UIKit)
+        UIPasteboard.general.image = image
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+        #endif
+    }
+}

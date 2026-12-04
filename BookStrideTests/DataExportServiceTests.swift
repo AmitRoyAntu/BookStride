@@ -17,6 +17,7 @@ public enum DataExportServiceTests {
         testMissingFieldsResilience()
         testCSVExportFormatting()
         testAutomaticLocalBackup()
+        testCoverImageBackupRoundtripAndMarkdownExport()
         print("✅ DataExportServiceTests passed successfully.\n")
     }
     
@@ -212,6 +213,39 @@ public enum DataExportServiceTests {
         
         // Clean up test directory
         try? FileManager.default.removeItem(at: tempBackups)
+    }
+    
+    private static func testCoverImageBackupRoundtripAndMarkdownExport() {
+        let coverSample = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03])
+        let b1 = BookDTO(id: UUID(), title: "Klara and the Sun", author: "Kazuo Ishiguro", coverImageData: coverSample)
+        let pkg = BookStrideBackupPackage(books: [b1])
+        
+        do {
+            let encoded = try DataExportService.exportBackupToData(pkg)
+            let decoded = try DataExportService.parseAndValidateJSON(encoded)
+            assert(decoded.books.first?.coverImageData == coverSample, "Cover image data should survive JSON backup roundtrip")
+        } catch {
+            assertionFailure("Cover backup roundtrip failed: \(error)")
+        }
+        
+        let j1 = JournalEntryDTO(
+            id: UUID(),
+            bookId: b1.id,
+            content: "The sun always has ways to reach us.",
+            entryType: JournalEntryType.quote.rawValue,
+            pageNumber: 88,
+            isFavorite: true
+        )
+        let md = DataExportService.exportJournalToMarkdown(
+            entries: [j1],
+            bookTitles: [b1.id: (b1.title, b1.author)],
+            heading: "Reading Highlights"
+        )
+        assert(md.contains("# Reading Highlights"), "Markdown heading missing")
+        assert(md.contains("## Klara and the Sun — Kazuo Ishiguro"), "Book header missing")
+        assert(md.contains("> The sun always has ways to reach us."), "Quote blockquote formatting missing")
+        assert(md.contains("p. 88"), "Page citation missing")
+        assert(md.contains("★"), "Favorite star badge missing")
     }
 }
 

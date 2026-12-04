@@ -30,6 +30,7 @@ public struct StartReadingSessionIntent: AppIntent {
         let timerService = ReadingTimerService.shared
         
         let title = book?.title ?? "Untitled Book"
+        let author = book?.author ?? ""
         let bookId = book?.id
         let startPage = book?.currentPage
         
@@ -40,6 +41,7 @@ public struct StartReadingSessionIntent: AppIntent {
         let started = timerService.startSession(
             bookId: bookId,
             bookTitle: title,
+            bookAuthor: author,
             startPage: startPage
         )
         
@@ -118,6 +120,21 @@ public struct FinishReadingSessionIntent: AppIntent {
             return .result(dialog: "There is no active reading session to finish.")
         }
         
+        ExternalSyncQueue.enqueueCompletedSession(
+            PendingSessionCompletion(
+                id: snapshot.id,
+                bookId: snapshot.bookId,
+                bookTitle: snapshot.bookTitle,
+                startedAt: snapshot.startedAt,
+                endedAt: snapshot.endedAt,
+                accumulatedActiveSeconds: snapshot.accumulatedActiveSeconds,
+                pausedDurationSeconds: snapshot.pausedDurationSeconds,
+                startPage: snapshot.startPage,
+                endPage: snapshot.endPage,
+                notes: snapshot.notes
+            )
+        )
+        
         let minutes = max(1, snapshot.accumulatedActiveSeconds / 60)
         return .result(dialog: "Finished reading session in BookStride. You read for \(minutes) minutes.")
     }
@@ -183,6 +200,9 @@ public struct UpdateBookProgressIntent: AppIntent {
         }
         
         BookCacheService.updateCachedBookPage(bookId: book.id, newPage: pageNumber)
+        ExternalSyncQueue.enqueuePageUpdate(
+            PendingBookProgressUpdate(bookId: book.id, newPage: pageNumber)
+        )
         
         return .result(dialog: "Updated progress for \"\(book.title)\" to page \(pageNumber).")
     }

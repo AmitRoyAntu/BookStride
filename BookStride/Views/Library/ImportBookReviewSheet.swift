@@ -259,6 +259,7 @@ public struct ImportBookReviewSheet: View {
         
         modelContext.insert(newBook)
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
         
         onImportSuccess?(newBook)
         dismiss()

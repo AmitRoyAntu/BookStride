@@ -41,6 +41,10 @@ public struct JournalView: View {
     @State private var searchText: String = ""
     @State private var showingAddSheet: Bool = false
     @State private var showingScanQuoteSheet: Bool = false
+    @State private var markdownExportURL: URL? = nil
+    @State private var showingExportShareSheet: Bool = false
+    @State private var exportNoticeMessage: String? = nil
+    @State private var showingExportNotice: Bool = false
     
     public init() {}
     
@@ -304,6 +308,16 @@ public struct JournalView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 12) {
+                    if !filteredEntries.isEmpty {
+                        Button {
+                            exportFilteredMarkdown()
+                        } label: {
+                            Label("Export Markdown", systemImage: "doc.text")
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                        }
+                        .help("Export visible journal entries to Markdown (.md)")
+                    }
+                    
                     Button {
                         showingScanQuoteSheet = true
                     } label: {
@@ -325,6 +339,60 @@ public struct JournalView: View {
         }
         .sheet(isPresented: $showingScanQuoteSheet) {
             ScanQuoteSheet()
+        }
+        #if canImport(UIKit)
+        .sheet(isPresented: $showingExportShareSheet) {
+            if let url = markdownExportURL {
+                ActivityViewSheet(activityItems: [url])
+            }
+        }
+        #endif
+        .alert("Journal Export", isPresented: $showingExportNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(exportNoticeMessage ?? "")
+        }
+    }
+    
+    private func exportFilteredMarkdown() {
+        let entryDTOs = filteredEntries.map {
+            JournalEntryDTO(
+                id: $0.id,
+                bookId: $0.book?.id,
+                content: $0.content,
+                entryType: $0.entryTypeRawValue,
+                pageNumber: $0.pageNumber,
+                isFavorite: $0.isFavorite,
+                createdAt: $0.createdAt,
+                updatedAt: $0.updatedAt
+            )
+        }
+        var bookMap: [UUID: (title: String, author: String)] = [:]
+        for book in allBooks {
+            bookMap[book.id] = (book.title, book.author)
+        }
+        let heading = selectedBookId != nil ? "\(selectedBookTitle) — Reading Notes" : "BookStride Reading Journal"
+        let markdown = DataExportService.exportJournalToMarkdown(
+            entries: entryDTOs,
+            bookTitles: bookMap,
+            heading: heading
+        )
+        do {
+            let fileURL = try DataExportService.writeMarkdownExportFile(content: markdown, filenameBase: heading)
+            #if canImport(UIKit)
+            self.markdownExportURL = fileURL
+            self.showingExportShareSheet = true
+            #elseif canImport(AppKit)
+            MacFileExportPresenter.saveFiles([fileURL]) { saved in
+                if saved {
+                    exportNoticeMessage = "Exported Markdown notes successfully."
+                    showingExportNotice = true
+                }
+            }
+            #endif
+        } catch {
+            exportNoticeMessage = "Failed to export Markdown: \(error.localizedDescription)"
+            showingExportNotice = true
         }
     }
 }

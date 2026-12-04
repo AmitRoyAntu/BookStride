@@ -7,6 +7,9 @@
 
 import SwiftUI
 import SwiftData
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct ActiveSessionView: View {
     @Environment(\.dismiss) private var dismiss
@@ -19,10 +22,16 @@ public struct ActiveSessionView: View {
     @State private var showingFinishConfirmation: Bool = false
     @State private var showingCancelConfirmation: Bool = false
     @State private var showingScanQuoteSheet: Bool = false
+    @State private var showingQuickNoteSheet: Bool = false
     @State private var endPageString: String = ""
     @State private var sessionNotes: String = ""
     @State private var showingPageValidationError: Bool = false
     @State private var pageValidationError: String = ""
+    @State private var sessionTargetMinutes: Int? = nil
+    @State private var keepScreenAwake: Bool = false
+    @State private var didCelebrateTarget: Bool = false
+    
+    private let targetPresets = [15, 25, 45, 60]
     
     public init(
         timerService: ReadingTimerService,
@@ -80,7 +89,7 @@ public struct ActiveSessionView: View {
                     
                     Spacer()
                     
-                    // Large Timer Display
+                    // Large Timer Display & Optional Session Target
                     VStack(spacing: 12) {
                         Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
                             .font(.system(size: 72, weight: .light, design: .monospaced))
@@ -102,24 +111,84 @@ public struct ActiveSessionView: View {
                             Capsule()
                                 .fill(BookStrideTheme.cardLight)
                         )
+                        
+                        // Optional Session Target Picker & Countdown Progress
+                        VStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                targetPresetPill(label: "Open", minutes: nil)
+                                ForEach(targetPresets, id: \.self) { mins in
+                                    targetPresetPill(label: "\(mins)m", minutes: mins)
+                                }
+                            }
+                            
+                            if let targetMins = sessionTargetMinutes {
+                                let targetSecs = targetMins * 60
+                                let progress = min(1.0, Double(timerService.currentElapsedSeconds) / Double(max(1, targetSecs)))
+                                let remaining = max(0, targetSecs - timerService.currentElapsedSeconds)
+                                
+                                VStack(spacing: 4) {
+                                    ProgressView(value: progress)
+                                        .tint(remaining == 0 ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                                        .frame(maxWidth: 240)
+                                    
+                                    if remaining == 0 {
+                                        Label("Target of \(targetMins)m reached — keep reading or finish anytime", systemImage: "checkmark.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                    } else {
+                                        Text("\(Formatters.formatDuration(seconds: remaining, style: .timer)) remaining in \(targetMins)m focus")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundColor(BookStrideTheme.mutedSlate)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
                     }
                     
-                    // Quick Action: Open Apple Books
-                    Button {
-                        AppleBooksService.openAppleBooks()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "book.pages")
-                            Text("Open in Apple Books")
+                    // Quick Actions: Open Apple Books & Keep Screen Awake
+                    HStack(spacing: 12) {
+                        Button {
+                            AppleBooksService.openBook(urlString: associatedBook?.appleBooksURL, fallbackToApp: true)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "book.pages")
+                                Text(associatedBook?.hasAppleBooksLink == true ? "Open Book in Apple Books" : "Open Apple Books")
+                            }
+                            .font(.callout.weight(.medium))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule()
+                                    .stroke(BookStrideTheme.forestGreen.opacity(0.4), lineWidth: 1)
+                            )
                         }
-                        .font(.callout.weight(.medium))
-                        .foregroundColor(BookStrideTheme.forestGreen)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(
-                            Capsule()
-                                .stroke(BookStrideTheme.forestGreen.opacity(0.4), lineWidth: 1)
-                        )
+                        
+                        #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                        Button {
+                            keepScreenAwake.toggle()
+                            updateIdleTimer()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: keepScreenAwake ? "sun.max.fill" : "moon.zzz")
+                                Text(keepScreenAwake ? "Screen Awake" : "Auto-Lock")
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(keepScreenAwake ? .white : BookStrideTheme.mutedSlate)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                Capsule()
+                                    .fill(keepScreenAwake ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(BookStrideTheme.borderLight, lineWidth: keepScreenAwake ? 0 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        #endif
                     }
                     
                     Spacer()
@@ -186,6 +255,13 @@ public struct ActiveSessionView: View {
                 
                 ToolbarItem(placement: .confirmationAction) {
                     HStack(spacing: 16) {
+                        Button {
+                            showingQuickNoteSheet = true
+                        } label: {
+                            Label("Add Note", systemImage: "square.and.pencil")
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                        }
+                        
                         Button {
                             showingScanQuoteSheet = true
                         } label: {
@@ -294,7 +370,56 @@ public struct ActiveSessionView: View {
             .sheet(isPresented: $showingScanQuoteSheet) {
                 ScanQuoteSheet(preselectedBook: associatedBook)
             }
+            .sheet(isPresented: $showingQuickNoteSheet) {
+                AddEditJournalEntrySheet(associatedBook: associatedBook, defaultEntryType: .note)
+            }
+            .onChange(of: timerService.currentElapsedSeconds) { _, newSeconds in
+                if let targetMins = sessionTargetMinutes,
+                   !didCelebrateTarget,
+                   newSeconds >= targetMins * 60 {
+                    didCelebrateTarget = true
+                    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                    let generator = UINotificationFeedbackGenerator()
+                    generator.notificationOccurred(.success)
+                    #endif
+                }
+            }
+            .onChange(of: timerService.isPaused) { _, _ in
+                updateIdleTimer()
+            }
+            .onDisappear {
+                #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                UIApplication.shared.isIdleTimerDisabled = false
+                #endif
+            }
         }
+    }
+    
+    private func targetPresetPill(label: String, minutes: Int?) -> some View {
+        let isSelected = sessionTargetMinutes == minutes
+        return Button {
+            sessionTargetMinutes = minutes
+            didCelebrateTarget = false
+        } label: {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundColor(isSelected ? .white : BookStrideTheme.mutedSlate)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
+                .cornerRadius(12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private func updateIdleTimer() {
+        #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+        UIApplication.shared.isIdleTimerDisabled = (keepScreenAwake && timerService.isRunning)
+        #endif
     }
 }
 

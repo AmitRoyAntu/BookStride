@@ -42,6 +42,18 @@ struct BookStrideApp: App {
                     case .active:
                         ReadingTimerService.shared.restoreActiveSession()
                         IncomingShareProcessor.processPendingShares(modelContext: container.mainContext)
+                        IncomingShareProcessor.reconcileExternalUpdates(modelContext: container.mainContext)
+                        if let pendingAction = ExternalSyncQueue.consumePendingLaunchAction() {
+                            if pendingAction == "start" {
+                                if ReadingTimerService.shared.activeState == nil {
+                                    ReadingTimerService.shared.shouldTriggerBookPicker = true
+                                } else {
+                                    ReadingTimerService.shared.shouldOpenTimerModal = true
+                                }
+                            } else if pendingAction == "timer" {
+                                ReadingTimerService.shared.shouldOpenTimerModal = true
+                            }
+                        }
                         performAutoBackup()
                     case .background, .inactive:
                         ReadingTimerService.shared.recalculateElapsed()
@@ -83,13 +95,18 @@ struct BookStrideApp: App {
     
     private func handleIncomingURL(_ url: URL) {
         IncomingShareProcessor.processPendingShares(modelContext: container.mainContext)
+        IncomingShareProcessor.reconcileExternalUpdates(modelContext: container.mainContext)
         IncomingShareProcessor.processDirectURL(url, in: container.mainContext)
         guard url.scheme == "bookstride" else { return }
         switch url.host {
         case "timer", "session":
             ReadingTimerService.shared.shouldOpenTimerModal = true
         case "start":
-            ReadingTimerService.shared.shouldTriggerBookPicker = true
+            if ReadingTimerService.shared.activeState == nil {
+                ReadingTimerService.shared.shouldTriggerBookPicker = true
+            } else {
+                ReadingTimerService.shared.shouldOpenTimerModal = true
+            }
         case "incoming":
             // Direct share handoff received and processed into SwiftData
             break
@@ -115,6 +132,7 @@ struct BookStrideApp: App {
                     author: b.author,
                     coverColorHex: b.coverColorHex,
                     coverIcon: b.coverIcon,
+                    coverImageData: DataExportService.normalizedBackupCoverData(b.coverImageData),
                     totalPages: b.totalPages,
                     currentPage: b.currentPage,
                     status: b.statusRawValue,
@@ -155,7 +173,7 @@ struct BookStrideApp: App {
                     yearlyBookTarget: activeG.yearlyBookTarget
                 )
             } else {
-                goalDTO = ReadingGoalDTO(dailyMinutes: 20, dailyPages: nil, yearlyBookTarget: nil)
+                goalDTO = ReadingGoalDTO(dailyMinutes: 30, dailyPages: nil, yearlyBookTarget: nil)
             }
             
             let journalDTOs = journal.map { j in

@@ -7,6 +7,8 @@
 //
 
 import SwiftUI
+#if canImport(UIKit) && canImport(VisionKit)
+import UIKit
 import VisionKit
 
 public struct DocumentCameraScannerView: UIViewControllerRepresentable {
@@ -69,3 +71,17 @@ public struct DocumentCameraScannerView: UIViewControllerRepresentable {
         }
     }
 }
+#else
+public struct DocumentCameraScannerView: View {
+    public static var isSupported: Bool { false }
+    
+    public init(
+        onScanCompleted: @escaping (PlatformImage) -> Void,
+        onCancel: @escaping () -> Void = {}
+    ) {}
+    
+    public var body: some View {
+        EmptyView()
+    }
+}
+#endif

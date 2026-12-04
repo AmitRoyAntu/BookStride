@@ -124,9 +124,13 @@ public struct WidgetReadingSnapshot: Codable, Equatable {
 
 public enum AppGroupConfig {
     public static let appGroupId = "group.com.amitroy.BookStride"
+    public static let timerWidgetKind = "BookStrideReadingTimerWidget"
     public static let activeStateKey = "BookStride_ActiveSessionState_v1"
     public static let todayProgressKey = "BookStride_TodayProgress_v1"
     public static let widgetSnapshotKey = "BookStride_WidgetSnapshot_v1"
+    public static let pendingCompletionsKey = "BookStride_PendingSessionCompletions_v1"
+    public static let pendingPageUpdatesKey = "BookStride_PendingPageUpdates_v1"
+    public static let pendingLaunchActionKey = "BookStride_PendingLaunchAction_v1"
     public static let widgetURLString = "bookstride://timer"
     public static let widgetStartURLString = "bookstride://start"
     
@@ -217,6 +221,182 @@ public enum AppGroupConfig {
             searchStart = endRange.upperBound
         }
         return false
+    }
+}
+
+// MARK: - External Extension / Intent Reconciliation Queues
+
+public struct PendingSessionCompletion: Codable, Equatable, Identifiable {
+    public let id: UUID
+    public let bookId: UUID?
+    public let bookTitle: String
+    public let startedAt: Date
+    public let endedAt: Date
+    public let accumulatedActiveSeconds: Int
+    public let pausedDurationSeconds: Int
+    public let startPage: Int?
+    public let endPage: Int?
+    public let notes: String?
+    public let createdAt: Date
+    
+    public init(
+        id: UUID,
+        bookId: UUID?,
+        bookTitle: String,
+        startedAt: Date,
+        endedAt: Date,
+        accumulatedActiveSeconds: Int,
+        pausedDurationSeconds: Int,
+        startPage: Int? = nil,
+        endPage: Int? = nil,
+        notes: String? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.bookId = bookId
+        self.bookTitle = bookTitle
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.accumulatedActiveSeconds = accumulatedActiveSeconds
+        self.pausedDurationSeconds = pausedDurationSeconds
+        self.startPage = startPage
+        self.endPage = endPage
+        self.notes = notes
+        self.createdAt = createdAt
+    }
+}
+
+public struct PendingBookProgressUpdate: Codable, Equatable {
+    public let bookId: UUID
+    public let newPage: Int
+    public let updatedAt: Date
+    
+    public init(bookId: UUID, newPage: Int, updatedAt: Date = Date()) {
+        self.bookId = bookId
+        self.newPage = newPage
+        self.updatedAt = updatedAt
+    }
+}
+
+/// Thread-safe persistence bridge for sessions and progress updates initiated from WidgetKit,
+/// Live Activities, or Siri / Shortcuts while the main SwiftData container is unavailable.
+public enum ExternalSyncQueue {
+    
+    public static func enqueueCompletedSession(
+        _ item: PendingSessionCompletion,
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) {
+        var existing = fetchPendingSessions(userDefaults: userDefaults)
+        if !existing.contains(where: { $0.id == item.id }) {
+            existing.append(item)
+        }
+        saveArray(existing, forKey: AppGroupConfig.pendingCompletionsKey, userDefaults: userDefaults)
+    }
+    
+    public static func fetchPendingSessions(
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) -> [PendingSessionCompletion] {
+        var combined: [PendingSessionCompletion] = loadArray(forKey: AppGroupConfig.pendingCompletionsKey, userDefaults: userDefaults)
+        if userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard {
+            let fallback: [PendingSessionCompletion] = loadArray(forKey: AppGroupConfig.pendingCompletionsKey, userDefaults: .standard)
+            for item in fallback where !combined.contains(where: { $0.id == item.id }) {
+                combined.append(item)
+            }
+        }
+        return combined.sorted { $0.startedAt < $1.startedAt }
+    }
+    
+    public static func drainCompletedSessions(
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) -> [PendingSessionCompletion] {
+        let items = fetchPendingSessions(userDefaults: userDefaults)
+        if !items.isEmpty {
+            removeValue(forKey: AppGroupConfig.pendingCompletionsKey, userDefaults: userDefaults)
+        }
+        return items
+    }
+    
+    public static func enqueuePageUpdate(
+        _ item: PendingBookProgressUpdate,
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) {
+        var existing: [PendingBookProgressUpdate] = loadArray(forKey: AppGroupConfig.pendingPageUpdatesKey, userDefaults: userDefaults)
+        existing.removeAll { $0.bookId == item.bookId }
+        existing.append(item)
+        saveArray(existing, forKey: AppGroupConfig.pendingPageUpdatesKey, userDefaults: userDefaults)
+    }
+    
+    public static func drainPageUpdates(
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) -> [PendingBookProgressUpdate] {
+        var combined: [PendingBookProgressUpdate] = loadArray(forKey: AppGroupConfig.pendingPageUpdatesKey, userDefaults: userDefaults)
+        if userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard {
+            let fallback: [PendingBookProgressUpdate] = loadArray(forKey: AppGroupConfig.pendingPageUpdatesKey, userDefaults: .standard)
+            for item in fallback {
+                if let idx = combined.firstIndex(where: { $0.bookId == item.bookId }) {
+                    if item.updatedAt > combined[idx].updatedAt {
+                        combined[idx] = item
+                    }
+                } else {
+                    combined.append(item)
+                }
+            }
+        }
+        if !combined.isEmpty {
+            removeValue(forKey: AppGroupConfig.pendingPageUpdatesKey, userDefaults: userDefaults)
+        }
+        return combined
+    }
+    
+    public static func setPendingLaunchAction(
+        _ action: String?,
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) {
+        if let action {
+            userDefaults.set(action, forKey: AppGroupConfig.pendingLaunchActionKey)
+            if userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard {
+                UserDefaults.standard.set(action, forKey: AppGroupConfig.pendingLaunchActionKey)
+            }
+        } else {
+            removeValue(forKey: AppGroupConfig.pendingLaunchActionKey, userDefaults: userDefaults)
+        }
+    }
+    
+    public static func consumePendingLaunchAction(
+        userDefaults: UserDefaults = AppGroupConfig.sharedDefaults
+    ) -> String? {
+        let action = userDefaults.string(forKey: AppGroupConfig.pendingLaunchActionKey)
+            ?? ((userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard)
+                ? UserDefaults.standard.string(forKey: AppGroupConfig.pendingLaunchActionKey)
+                : nil)
+        if action != nil {
+            removeValue(forKey: AppGroupConfig.pendingLaunchActionKey, userDefaults: userDefaults)
+        }
+        return action
+    }
+    
+    private static func loadArray<T: Decodable>(forKey key: String, userDefaults: UserDefaults) -> [T] {
+        guard let data = userDefaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([T].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+    
+    private static func saveArray<T: Encodable>(_ items: [T], forKey key: String, userDefaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(items) {
+            userDefaults.set(data, forKey: key)
+            if userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+    
+    private static func removeValue(forKey key: String, userDefaults: UserDefaults) {
+        userDefaults.removeObject(forKey: key)
+        if userDefaults == AppGroupConfig.sharedDefaults && userDefaults != .standard {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }
 

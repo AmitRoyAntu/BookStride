@@ -6,6 +6,11 @@
 //
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 public enum DataTransferError: LocalizedError {
     case invalidJSON
@@ -328,5 +333,100 @@ public enum DataExportService {
                 try? fileManager.removeItem(at: oldFile)
             }
         }
+    }
+    
+    // MARK: - Cover Compression & Markdown Journal Export
+    
+    /// Compresses oversized book cover artwork before embedding into JSON backups so backup files remain compact.
+    public static func normalizedBackupCoverData(_ data: Data?, maxBytes: Int = 180_000) -> Data? {
+        guard let data, !data.isEmpty else { return nil }
+        if data.count <= maxBytes {
+            return data
+        }
+        
+        #if canImport(UIKit)
+        if let image = UIImage(data: data) {
+            let maxDimension: CGFloat = 480
+            let scale = min(1.0, maxDimension / max(image.size.width, image.size.height))
+            let targetSize = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
+            let renderer = UIGraphicsImageRenderer(size: targetSize)
+            let resized = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            if let compressed = resized.jpegData(compressionQuality: 0.72), compressed.count <= maxBytes {
+                return compressed
+            }
+            return resized.jpegData(compressionQuality: 0.5)
+        }
+        #elseif canImport(AppKit)
+        if let image = NSImage(data: data),
+           let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff) {
+            if let compressed = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.65]) {
+                return compressed
+            }
+        }
+        #endif
+        
+        return data
+    }
+    
+    /// Formats journal entries (and optional book headers) as clean Markdown suitable for Obsidian, Notion, or Notes.
+    public static func exportJournalToMarkdown(
+        entries: [JournalEntryDTO],
+        bookTitles: [UUID: (title: String, author: String)] = [:],
+        heading: String = "BookStride Reading Journal"
+    ) -> String {
+        var lines: [String] = ["# \(heading)", ""]
+        let sorted = entries.sorted { $0.createdAt > $1.createdAt }
+        
+        for entry in sorted {
+            let bookInfo = entry.bookId.flatMap { bookTitles[$0] }
+            let headerTitle = bookInfo.map { info in
+                info.author.isEmpty ? info.title : "\(info.title) — \(info.author)"
+            } ?? "General Reading Entry"
+            
+            var badge = entry.entryType
+            if entry.isFavorite {
+                badge += " ★"
+            }
+            if let page = entry.pageNumber, page > 0 {
+                badge += " · p. \(page)"
+            }
+            
+            lines.append("## \(headerTitle)")
+            lines.append("*\(badge) · \(Formatters.formatDate(entry.createdAt, style: .mediumDate))*")
+            lines.append("")
+            
+            if entry.entryType == JournalEntryType.quote.rawValue {
+                let quoted = entry.content
+                    .components(separatedBy: .newlines)
+                    .map { "> \($0)" }
+                    .joined(separator: "\n")
+                lines.append(quoted)
+            } else {
+                lines.append(entry.content)
+            }
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+        }
+        
+        return lines.joined(separator: "\n")
+    }
+    
+    /// Writes Markdown journal export to a temporary `.md` file URL for ShareLink or file export.
+    public static func writeMarkdownExportFile(content: String, filenameBase: String = "BookStride_Journal") throws -> URL {
+        let safeBase = filenameBase
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let timestamp = df.string(from: Date())
+        let filename = "\(safeBase.isEmpty ? "BookStride_Journal" : safeBase)_\(timestamp).md"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try (content.data(using: .utf8) ?? Data()).write(to: url, options: .atomic)
+        return url
     }
 }

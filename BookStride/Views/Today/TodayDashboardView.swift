@@ -7,6 +7,7 @@
 
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 public struct TodayDashboardView: View {
     @Environment(\.modelContext) private var modelContext
@@ -20,10 +21,15 @@ public struct TodayDashboardView: View {
     
     @Query private var goals: [ReadingGoal]
     
+    @AppStorage("BookStride_hasDismissedQuickStart") private var hasDismissedQuickStart: Bool = false
     @State private var showingBookPicker: Bool = false
     @State private var showingAddBookSheet: Bool = false
     @State private var showingManualSessionSheet: Bool = false
     @State private var showingActiveSessionModal: Bool = false
+    @State private var showingImportPicker: Bool = false
+    @State private var importedMetadataToReview: ExtractedBookMetadata?
+    @State private var importErrorMessage: String?
+    @State private var showingImportErrorAlert: Bool = false
     
     // Motivational quotes rotation
     private let motivationalQuotes = [
@@ -44,14 +50,15 @@ public struct TodayDashboardView: View {
         dailyGoalMinutes * 60
     }
     
-    // Compute today's active seconds and streak
-    private var todayStats: (todaySeconds: Int, sessionCountToday: Int, streakDays: Int) {
+    // Compute today's active seconds, pages read, and streak
+    private var todayStats: (todaySeconds: Int, todayPages: Int, sessionCountToday: Int, streakDays: Int) {
         let cal = Calendar.current
         let today = Date()
         let startOfToday = cal.startOfDay(for: today)
         
         var dailyTotals: [Date: Int] = [:]
         var todaySessions = 0
+        var todayPages = 0
         
         let completed = allSessions.filter { $0.status == .completed }
         for s in completed {
@@ -69,6 +76,9 @@ public struct TodayDashboardView: View {
             }
             if cal.isDateInToday(s.startedAt) {
                 todaySessions += 1
+                if let pages = s.pagesRead, pages > 0 {
+                    todayPages += pages
+                }
             }
         }
         
@@ -85,7 +95,36 @@ public struct TodayDashboardView: View {
             calendar: cal
         )
         
-        return (todayTotal, todaySessions, streak.currentStreak)
+        return (todayTotal, todayPages, todaySessions, streak.currentStreak)
+    }
+    
+    private var yearlyChallengeProgress: YearlyChallengeProgress? {
+        guard let target = goals.first?.yearlyBookTarget, target > 0 else { return nil }
+        let bookDTOs = allBooks.map {
+            BookDTO(
+                id: $0.id,
+                title: $0.title,
+                author: $0.author,
+                status: $0.statusRawValue,
+                startDate: $0.startDate,
+                finishDate: $0.finishDate
+            )
+        }
+        let sessionDTOs = allSessions.map {
+            ReadingSessionDTO(
+                id: $0.id,
+                bookId: $0.book?.id,
+                startedAt: $0.startedAt,
+                endedAt: $0.endedAt,
+                status: $0.statusRawValue,
+                accumulatedActiveSeconds: $0.accumulatedActiveSeconds
+            )
+        }
+        return ReadingStatisticsService.computeYearlyChallengeProgress(
+            books: bookDTOs,
+            sessions: sessionDTOs,
+            targetBooks: target
+        )
     }
     
     private var currentlyReadingBooks: [Book] {
@@ -114,8 +153,20 @@ public struct TodayDashboardView: View {
                     todaySeconds: todayStats.todaySeconds,
                     goalSeconds: dailyGoalSeconds,
                     sessionCountToday: todayStats.sessionCountToday,
-                    currentStreakDays: todayStats.streakDays
+                    currentStreakDays: todayStats.streakDays,
+                    dailyPagesToday: todayStats.todayPages,
+                    dailyPagesGoal: goals.first?.dailyPages
                 )
+                
+                // 1b. First-Run Quick Start (when library is empty)
+                if allBooks.isEmpty && allSessions.isEmpty && !hasDismissedQuickStart {
+                    quickStartWelcomeCard
+                }
+                
+                // 1c. Yearly Reading Challenge (if configured)
+                if let yearlyProgress = yearlyChallengeProgress {
+                    YearlyReadingChallengeCard(progress: yearlyProgress)
+                }
                 
                 // 2. Primary Start Reading Action & Quick Add
                 startReadingControlBar
@@ -166,7 +217,36 @@ public struct TodayDashboardView: View {
         .sheet(isPresented: $timerService.showStaleSessionAlert) {
             SessionRecoveryAlertView(timerService: timerService)
         }
+        .fileImporter(
+            isPresented: $showingImportPicker,
+            allowedContentTypes: [.pdf, .epub],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let selectedURL = urls.first else { return }
+                do {
+                    let metadata = try BookImportService.extractMetadata(from: selectedURL)
+                    importedMetadataToReview = metadata
+                } catch {
+                    importErrorMessage = error.localizedDescription
+                    showingImportErrorAlert = true
+                }
+            case .failure(let error):
+                importErrorMessage = error.localizedDescription
+                showingImportErrorAlert = true
+            }
+        }
+        .sheet(item: $importedMetadataToReview) { metadata in
+            ImportBookReviewSheet(metadata: metadata)
+        }
+        .alert("Import Failed", isPresented: $showingImportErrorAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importErrorMessage ?? "Unable to import book.")
+        }
         .onAppear {
+            IncomingShareProcessor.reconcileExternalUpdates(modelContext: modelContext)
             syncTodayProgress()
         }
         .onChange(of: todayStats.todaySeconds) { _, _ in
@@ -377,14 +457,112 @@ public struct TodayDashboardView: View {
         .BookStrideCardStyle()
     }
     
+    private var quickStartWelcomeCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to BookStride")
+                        .font(.system(.headline, design: .serif, weight: .bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                    Text("Track reading time, capture quotes, and build a calm daily habit—100% offline on your device.")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                }
+                
+                Spacer()
+                
+                Button {
+                    hasDismissedQuickStart = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss welcome card")
+            }
+            
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    quickStartAddButton
+                    quickStartImportButton
+                    quickStartSampleButton
+                }
+                VStack(spacing: 8) {
+                    quickStartAddButton
+                    quickStartImportButton
+                    quickStartSampleButton
+                }
+            }
+        }
+        .padding(18)
+        .BookStrideCardStyle()
+    }
+    
+    private var quickStartAddButton: some View {
+        Button {
+            showingAddBookSheet = true
+        } label: {
+            Label("Add First Book", systemImage: "plus.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .background(BookStrideTheme.forestGreen)
+                .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private var quickStartImportButton: some View {
+        Button {
+            showingImportPicker = true
+        } label: {
+            Label("Import EPUB / PDF", systemImage: "square.and.arrow.down")
+                .font(.caption.weight(.medium))
+                .foregroundColor(BookStrideTheme.deepCharcoal)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .background(BookStrideTheme.warmIvory)
+                .cornerRadius(10)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(BookStrideTheme.borderLight, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private var quickStartSampleButton: some View {
+        Button {
+            SampleDataService.populateSampleData(in: modelContext)
+            IncomingShareProcessor.refreshBookCache(in: modelContext)
+            syncTodayProgress()
+        } label: {
+            Label("Load Sample Library", systemImage: "wand.and.stars")
+                .font(.caption.weight(.medium))
+                .foregroundColor(BookStrideTheme.forestGreen)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .background(BookStrideTheme.forestGreen.opacity(0.08))
+                .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+    }
+    
     // MARK: - Handlers
     
     private func startNewSession(book: Book?, startPage: Int?) {
         let title = book?.title ?? "Reading Session"
+        let author = book?.author ?? ""
+        let color = book?.coverColorHex ?? "forest"
         let page = startPage ?? book?.currentPage
         let success = timerService.startSession(
             bookId: book?.id,
             bookTitle: title,
+            bookAuthor: author,
+            coverColorHex: color,
             startPage: page
         )
         if success {
@@ -433,6 +611,8 @@ public struct TodayDashboardView: View {
         }
         
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
+        syncTodayProgress()
     }
 }
 

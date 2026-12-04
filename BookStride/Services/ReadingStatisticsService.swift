@@ -125,12 +125,38 @@ public struct HeatmapDayPoint: Identifiable, Equatable {
     }
 }
 
+public struct YearlyChallengeProgress: Equatable {
+    public let year: Int
+    public let targetBooks: Int
+    public let finishedBooksCount: Int
+    public let progressFraction: Double
+    public let expectedBooksByNow: Double
+    public let paceDelta: Int // positive = ahead, negative = behind, 0 = on track
+    
+    public init(
+        year: Int,
+        targetBooks: Int,
+        finishedBooksCount: Int,
+        progressFraction: Double,
+        expectedBooksByNow: Double,
+        paceDelta: Int
+    ) {
+        self.year = year
+        self.targetBooks = targetBooks
+        self.finishedBooksCount = finishedBooksCount
+        self.progressFraction = progressFraction
+        self.expectedBooksByNow = expectedBooksByNow
+        self.paceDelta = paceDelta
+    }
+}
+
 public struct InsightsAnalyticsSummary: Equatable {
     public let totalReadingSeconds: Int
     public let averageDailySeconds: Int
     public let averageSessionSeconds: Int
     public let totalSessionsCount: Int
     public let totalBooksFinishedCount: Int
+    public let booksFinishedInPeriodCount: Int
     public let currentStreak: Int
     public let longestStreak: Int
     public let goalCompletionRate: Double
@@ -145,6 +171,7 @@ public struct InsightsAnalyticsSummary: Equatable {
         averageSessionSeconds: Int = 0,
         totalSessionsCount: Int = 0,
         totalBooksFinishedCount: Int = 0,
+        booksFinishedInPeriodCount: Int? = nil,
         currentStreak: Int = 0,
         longestStreak: Int = 0,
         goalCompletionRate: Double = 0.0,
@@ -158,6 +185,7 @@ public struct InsightsAnalyticsSummary: Equatable {
         self.averageSessionSeconds = averageSessionSeconds
         self.totalSessionsCount = totalSessionsCount
         self.totalBooksFinishedCount = totalBooksFinishedCount
+        self.booksFinishedInPeriodCount = booksFinishedInPeriodCount ?? totalBooksFinishedCount
         self.currentStreak = currentStreak
         self.longestStreak = longestStreak
         self.goalCompletionRate = goalCompletionRate
@@ -270,8 +298,20 @@ public enum ReadingStatisticsService {
         let daysMetGoal = filteredDailyTotals.values.filter { $0 >= goalSeconds }.count
         let completionRate = totalDaysInWindow > 0 ? (Double(daysMetGoal) / Double(totalDaysInWindow)) : 0.0
         
-        // Books finished
-        let finishedBooksCount = books.filter { $0.status == ReadingStatus.finished.rawValue }.count
+        // Books finished (all-time and period-filtered)
+        let finishedBooks = books.filter { $0.status == ReadingStatus.finished.rawValue }
+        let finishedBooksCount = finishedBooks.count
+        let finishedInPeriodCount: Int
+        if let filterStart = filterStartDate {
+            finishedInPeriodCount = finishedBooks.filter { book in
+                if let fDate = book.finishDate {
+                    return fDate >= filterStart && fDate <= now
+                }
+                return filteredSessions.contains { $0.bookId == book.id }
+            }.count
+        } else {
+            finishedInPeriodCount = finishedBooksCount
+        }
         
         // Today, This Week, This Month calculations from allTimeDailyTotals
         let todayNormalized = calendar.startOfDay(for: now)
@@ -294,6 +334,7 @@ public enum ReadingStatisticsService {
             averageSessionSeconds: avgSessionSeconds,
             totalSessionsCount: sessionCount,
             totalBooksFinishedCount: finishedBooksCount,
+            booksFinishedInPeriodCount: finishedInPeriodCount,
             currentStreak: streakInfo.currentStreak,
             longestStreak: streakInfo.longestStreak,
             goalCompletionRate: completionRate,
@@ -578,6 +619,64 @@ public enum ReadingStatisticsService {
         }
         
         return points
+    }
+    
+    /// Computes annual reading challenge progress and calendar pace for the specified year.
+    public static func computeYearlyChallengeProgress(
+        books: [BookDTO],
+        sessions: [ReadingSessionDTO] = [],
+        targetBooks: Int,
+        year: Int? = nil,
+        now: Date = Date(),
+        calendar: Calendar = DateUtilities.defaultCalendar
+    ) -> YearlyChallengeProgress {
+        let targetYear = year ?? calendar.component(.year, from: now)
+        let safeTarget = max(1, targetBooks)
+        
+        guard let yearStart = calendar.date(from: DateComponents(year: targetYear, month: 1, day: 1)),
+              let yearEnd = calendar.date(byAdding: .year, value: 1, to: yearStart)?.addingTimeInterval(-0.001) else {
+            return YearlyChallengeProgress(
+                year: targetYear,
+                targetBooks: safeTarget,
+                finishedBooksCount: 0,
+                progressFraction: 0,
+                expectedBooksByNow: 0,
+                paceDelta: 0
+            )
+        }
+        
+        let completedSessions = sessions.filter { $0.status == SessionStatus.completed.rawValue }
+        let finishedCount = books.filter { book in
+            guard book.status == ReadingStatus.finished.rawValue else { return false }
+            if let fDate = book.finishDate {
+                return fDate >= yearStart && fDate <= yearEnd
+            }
+            return completedSessions.contains { $0.bookId == book.id && $0.startedAt >= yearStart && $0.startedAt <= yearEnd }
+        }.count
+        
+        let totalDaysInYear = Double(calendar.range(of: .day, in: .year, for: yearStart)?.count ?? 365)
+        let currentYear = calendar.component(.year, from: now)
+        let elapsedDays: Double
+        if targetYear < currentYear {
+            elapsedDays = totalDaysInYear
+        } else if targetYear > currentYear {
+            elapsedDays = 0
+        } else {
+            elapsedDays = Double(calendar.ordinality(of: .day, in: .year, for: now) ?? 1)
+        }
+        
+        let expected = (elapsedDays / totalDaysInYear) * Double(safeTarget)
+        let delta = finishedCount - Int(round(expected))
+        let fraction = min(1.0, max(0.0, Double(finishedCount) / Double(safeTarget)))
+        
+        return YearlyChallengeProgress(
+            year: targetYear,
+            targetBooks: safeTarget,
+            finishedBooksCount: finishedCount,
+            progressFraction: fraction,
+            expectedBooksByNow: expected,
+            paceDelta: delta
+        )
     }
 }
 

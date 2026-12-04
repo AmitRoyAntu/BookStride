@@ -13,6 +13,7 @@ public struct BookDTO: Codable, Identifiable, Equatable {
     public var author: String
     public var coverColorHex: String
     public var coverIcon: String
+    public var coverImageData: Data?
     public var totalPages: Int?
     public var currentPage: Int?
     public var status: String
@@ -32,6 +33,7 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         author: String = "",
         coverColorHex: String = "forest",
         coverIcon: String = "book.closed",
+        coverImageData: Data? = nil,
         totalPages: Int? = nil,
         currentPage: Int? = nil,
         status: String = ReadingStatus.currentlyReading.rawValue,
@@ -50,6 +52,7 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         self.author = author
         self.coverColorHex = coverColorHex
         self.coverIcon = coverIcon
+        self.coverImageData = coverImageData
         self.totalPages = totalPages
         self.currentPage = currentPage
         self.status = status
@@ -71,6 +74,7 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         self.author = try container.decodeIfPresent(String.self, forKey: .author) ?? ""
         self.coverColorHex = try container.decodeIfPresent(String.self, forKey: .coverColorHex) ?? "forest"
         self.coverIcon = try container.decodeIfPresent(String.self, forKey: .coverIcon) ?? "book.closed"
+        self.coverImageData = try container.decodeIfPresent(Data.self, forKey: .coverImageData)
         self.totalPages = try container.decodeIfPresent(Int.self, forKey: .totalPages)
         self.currentPage = try container.decodeIfPresent(Int.self, forKey: .currentPage)
         self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? ReadingStatus.currentlyReading.rawValue

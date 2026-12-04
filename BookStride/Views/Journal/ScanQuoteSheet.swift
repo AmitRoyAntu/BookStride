@@ -9,6 +9,23 @@
 import SwiftUI
 import SwiftData
 import PhotosUI
+import UniformTypeIdentifiers
+
+public enum OCRLanguageMode: String, CaseIterable, Identifiable {
+    case auto = "Auto-Detect"
+    case english = "English"
+    case bengaliEnglish = "Bengali & English"
+    
+    public var id: String { rawValue }
+    
+    public var recognitionLanguages: [String]? {
+        switch self {
+        case .auto: return nil
+        case .english: return ["en-US"]
+        case .bengaliEnglish: return ["bn-BD", "en-US"]
+        }
+    }
+}
 
 public struct ScanQuoteSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -24,14 +41,16 @@ public struct ScanQuoteSheet: View {
     @State private var extractedText: String = ""
     @State private var pageNumberString: String = ""
     @State private var isFavorite: Bool = false
+    @State private var languageMode: OCRLanguageMode = .auto
     
     // Scanning state
     @State private var isScanning: Bool = false
     @State private var errorMessage: String?
     @State private var showingCamera: Bool = false
+    @State private var showingImageImporter: Bool = false
     @State private var showingQuoteCardSheet: Bool = false
     @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var scannedImage: UIImage?
+    @State private var scannedImage: PlatformImage?
     
     public init(
         preselectedBook: Book? = nil,
@@ -82,11 +101,28 @@ public struct ScanQuoteSheet: View {
                     }
                 }
             }
+            #if canImport(UIKit)
             .sheet(isPresented: $showingCamera) {
                 DocumentCameraScannerView { scannedImage in
                     processImage(scannedImage)
                 } onCancel: {
                     // Do nothing on cancel
+                }
+            }
+            #endif
+            .fileImporter(
+                isPresented: $showingImageImporter,
+                allowedContentTypes: [.image],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    let isScoped = url.startAccessingSecurityScopedResource()
+                    defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+                    if let data = try? Data(contentsOf: url), let image = Self.makePlatformImage(from: data) {
+                        processImage(image)
+                    } else {
+                        errorMessage = "Could not load image from the selected file."
+                    }
                 }
             }
             .sheet(isPresented: $showingQuoteCardSheet) {
@@ -101,7 +137,7 @@ public struct ScanQuoteSheet: View {
                 guard let newItem else { return }
                 Task {
                     if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
+                       let image = Self.makePlatformImage(from: data) {
                         await MainActor.run {
                             processImage(image)
                         }
@@ -150,6 +186,19 @@ public struct ScanQuoteSheet: View {
             .padding(.horizontal, 32)
             
             VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Text("Recognition Language:")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                    Picker("Recognition Language", selection: $languageMode) {
+                        ForEach(OCRLanguageMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(BookStrideTheme.forestGreen)
+                }
+                
                 if DocumentCameraScannerView.isSupported {
                     Button {
                         showingCamera = true
@@ -171,6 +220,25 @@ public struct ScanQuoteSheet: View {
                     HStack(spacing: 8) {
                         Image(systemName: "photo.on.rectangle")
                         Text("Choose from Photos")
+                            .fontWeight(.medium)
+                    }
+                    .frame(maxWidth: 320)
+                    .padding(.vertical, 13)
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .background(BookStrideTheme.cardLight)
+                    .cornerRadius(12)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+                    )
+                }
+                
+                Button {
+                    showingImageImporter = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.badge.plus")
+                        Text("Choose Image File…")
                             .fontWeight(.medium)
                     }
                     .frame(maxWidth: 320)
@@ -372,14 +440,28 @@ public struct ScanQuoteSheet: View {
     
     // MARK: - Processing & Saving
     
-    private func processImage(_ image: UIImage) {
+    private static func makePlatformImage(from data: Data) -> PlatformImage? {
+        #if canImport(UIKit)
+        return UIImage(data: data)
+        #elseif canImport(AppKit)
+        return NSImage(data: data)
+        #else
+        return nil
+        #endif
+    }
+    
+    private func processImage(_ image: PlatformImage) {
         scannedImage = image
         isScanning = true
         errorMessage = nil
+        let languages = languageMode.recognitionLanguages
         
         Task {
             do {
-                let result = try await QuoteScannerService.shared.recognizeText(from: image)
+                let result = try await QuoteScannerService.shared.recognizeText(
+                    from: image,
+                    recognitionLanguages: languages
+                )
                 await MainActor.run {
                     self.extractedText = result.fullText
                     if let page = result.detectedPageNumber, self.pageNumberString.isEmpty {

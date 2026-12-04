@@ -15,7 +15,9 @@ public struct BookDetailView: View {
     @ObservedObject private var timerService = ReadingTimerService.shared
     
     @Bindable var book: Book
+    @Query private var goals: [ReadingGoal]
     
+    @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     @State private var showingEditSheet: Bool = false
     @State private var showingProgressSheet: Bool = false
     @State private var showingAddJournalSheet: Bool = false
@@ -25,6 +27,10 @@ public struct BookDetailView: View {
     @State private var showingConflictAlert: Bool = false
     @State private var showingAppleBooksLinkSheet: Bool = false
     @State private var editedAppleBooksURL: String = ""
+    @State private var markdownExportURL: URL? = nil
+    @State private var showingMarkdownShareSheet: Bool = false
+    @State private var markdownExportMessage: String? = nil
+    @State private var showingMarkdownExportAlert: Bool = false
     
     public init(book: Book) {
         self.book = book
@@ -40,8 +46,12 @@ public struct BookDetailView: View {
         completedSessions.reduce(0) { $0 + $1.activeDurationSeconds }
     }
     
+    private var dailyGoalMinutes: Int {
+        goals.first?.dailyMinutes ?? 30
+    }
+    
     private var bookForecast: ReadingForecast {
-        book.forecast()
+        book.forecast(dailyReadingMinutes: dailyGoalMinutes)
     }
     
     private var estimatedCompletionString: String? {
@@ -60,10 +70,23 @@ public struct BookDetailView: View {
         let calendar = Calendar.current
         var dict: [Date: (seconds: Int, pages: Int)] = [:]
         for s in completedSessions {
-            let day = calendar.startOfDay(for: s.startedAt)
+            let activeSec = s.activeDurationSeconds
+            guard activeSec > 0 else { continue }
+            let end = s.endedAt ?? s.startedAt.addingTimeInterval(Double(activeSec))
+            let allocations = DateUtilities.splitSessionAcrossDays(
+                startedAt: s.startedAt,
+                endedAt: end,
+                activeSeconds: activeSec,
+                calendar: calendar
+            )
+            let startDay = calendar.startOfDay(for: s.startedAt)
             let pages = (s.endPage ?? 0) > (s.startPage ?? 0) ? ((s.endPage ?? 0) - (s.startPage ?? 0)) : 0
-            let prev = dict[day] ?? (0, 0)
-            dict[day] = (prev.seconds + s.activeDurationSeconds, prev.pages + pages)
+            
+            for alloc in allocations {
+                let prev = dict[alloc.date] ?? (0, 0)
+                let addPages = (alloc.date == startDay) ? pages : 0
+                dict[alloc.date] = (prev.seconds + alloc.activeSeconds, prev.pages + addPages)
+            }
         }
         return dict.keys.sorted().map { day in
             let val = dict[day]!
@@ -134,6 +157,14 @@ public struct BookDetailView: View {
                             markFinished()
                         } label: {
                             Label("Mark as Finished", systemImage: "checkmark.circle")
+                        }
+                    }
+                    
+                    if !book.journalEntries.isEmpty {
+                        Button {
+                            exportBookJournalToMarkdown()
+                        } label: {
+                            Label("Export Notes (Markdown)", systemImage: "doc.text")
                         }
                     }
                     
@@ -232,11 +263,25 @@ public struct BookDetailView: View {
             Button("Delete \"\(book.title)\"", role: .destructive) {
                 modelContext.delete(book)
                 try? modelContext.save()
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Deleting this book will remove its reading sessions. Your journal notes, quotes, and reflections will be safely preserved in your Reading Journal.")
+        }
+        #if canImport(UIKit)
+        .sheet(isPresented: $showingMarkdownShareSheet) {
+            if let url = markdownExportURL {
+                ActivityViewSheet(activityItems: [url])
+            }
+        }
+        #endif
+        .alert("Export Notes", isPresented: $showingMarkdownExportAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(markdownExportMessage ?? "")
         }
     }
     
@@ -299,7 +344,7 @@ public struct BookDetailView: View {
                         Text("Reading Time")
                             .font(.caption2)
                             .foregroundColor(BookStrideTheme.mutedSlate)
-                        Text(Formatters.formatDuration(seconds: totalSecondsRead, style: .short))
+                        Text(Formatters.formatPreferredDuration(seconds: totalSecondsRead, overrideRawStyle: durationStyleRaw))
                             .font(.headline.weight(.bold))
                             .foregroundColor(BookStrideTheme.deepCharcoal)
                     }
@@ -346,6 +391,8 @@ public struct BookDetailView: View {
                         let success = timerService.startSession(
                             bookId: book.id,
                             bookTitle: book.title,
+                            bookAuthor: book.author,
+                            coverColorHex: book.coverColorHex,
                             startPage: book.currentPage
                         )
                         if success {
@@ -587,7 +634,7 @@ public struct BookDetailView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 14)], spacing: 14) {
                 MetricCard(
                     title: "Total Reading Time",
-                    value: Formatters.formatDuration(seconds: book.totalActiveReadingSeconds, style: .short),
+                    value: Formatters.formatPreferredDuration(seconds: book.totalActiveReadingSeconds, overrideRawStyle: durationStyleRaw),
                     subtitle: "Across \(completedSessions.count) sessions",
                     iconName: "clock.fill"
                 )
@@ -601,7 +648,7 @@ public struct BookDetailView: View {
                 
                 MetricCard(
                     title: "Avg Session Length",
-                    value: Formatters.formatDuration(seconds: book.averageSessionDurationSeconds, style: .short),
+                    value: Formatters.formatPreferredDuration(seconds: book.averageSessionDurationSeconds, overrideRawStyle: durationStyleRaw),
                     subtitle: "Active reading per session",
                     iconName: "timer"
                 )
@@ -806,6 +853,7 @@ public struct BookDetailView: View {
         }
         book.updatedAt = Date()
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
     }
     
     private func saveFinishedSession(endPage: Int?, notes: String?) {
@@ -831,12 +879,58 @@ public struct BookDetailView: View {
             book.currentPage = end
             if let total = book.totalPages, end >= total {
                 book.status = .finished
-                book.finishDate = Date()
+                if book.finishDate == nil {
+                    book.finishDate = Date()
+                }
+            } else if book.status == .wantToRead {
+                book.status = .currentlyReading
+                if book.startDate == nil {
+                    book.startDate = Date()
+                }
             }
             book.updatedAt = Date()
         }
         
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
+        IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
+    }
+    
+    private func exportBookJournalToMarkdown() {
+        let entryDTOs = book.journalEntries.map {
+            JournalEntryDTO(
+                id: $0.id,
+                bookId: book.id,
+                content: $0.content,
+                entryType: $0.entryTypeRawValue,
+                pageNumber: $0.pageNumber,
+                isFavorite: $0.isFavorite,
+                createdAt: $0.createdAt,
+                updatedAt: $0.updatedAt
+            )
+        }
+        let markdown = DataExportService.exportJournalToMarkdown(
+            entries: entryDTOs,
+            bookTitles: [book.id: (book.title, book.author)],
+            heading: book.title
+        )
+        do {
+            let fileURL = try DataExportService.writeMarkdownExportFile(content: markdown, filenameBase: book.title)
+            #if canImport(UIKit)
+            self.markdownExportURL = fileURL
+            self.showingMarkdownShareSheet = true
+            #elseif canImport(AppKit)
+            MacFileExportPresenter.saveFiles([fileURL]) { saved in
+                if saved {
+                    markdownExportMessage = "Exported notes for \"\(book.title)\" successfully."
+                    showingMarkdownExportAlert = true
+                }
+            }
+            #endif
+        } catch {
+            markdownExportMessage = "Failed to export notes: \(error.localizedDescription)"
+            showingMarkdownExportAlert = true
+        }
     }
 }
 

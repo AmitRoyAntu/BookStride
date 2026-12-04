@@ -174,10 +174,10 @@ public struct ReadingWrappedView: View {
             }
         }
         #endif
-        .alert("Saved to Photos", isPresented: $showingPhotosSuccessAlert) {
+        .alert("Card Saved", isPresented: $showingPhotosSuccessAlert) {
             Button("Done", role: .cancel) {}
         } message: {
-            Text("Your Reading Wrapped card has been saved to your Photos library.")
+            Text(photosAlertMessage.isEmpty ? "Your Reading Wrapped card has been saved." : photosAlertMessage)
         }
         .alert("Unable to Save", isPresented: $showingErrorAlert) {
             Button("OK", role: .cancel) {}
@@ -562,7 +562,11 @@ public struct ReadingWrappedView: View {
             self.renderedCardImage = image
             self.exportedFileURL = fileURL
             self.isExporting = false
+            #if canImport(UIKit)
             self.showingShareSheet = true
+            #elseif canImport(AppKit)
+            MacFileExportPresenter.shareItems([fileURL])
+            #endif
         }
     }
     
@@ -577,6 +581,7 @@ public struct ReadingWrappedView: View {
         PhotoLibrarySaver.saveToPhotos(image: image) { result in
             switch result {
             case .success:
+                photosAlertMessage = "Your Reading Wrapped card has been saved to your Photos library."
                 showingPhotosSuccessAlert = true
             case .failure(let error):
                 errorMessage = error.localizedDescription
@@ -585,8 +590,12 @@ public struct ReadingWrappedView: View {
         }
         #elseif canImport(AppKit)
         if let fileURL = WrappedCardRenderer.saveTemporaryPNG(image: image, filename: descriptiveFilename) {
-            NSWorkspace.shared.activateFileViewerSelecting([fileURL])
-            showingPhotosSuccessAlert = true
+            MacFileExportPresenter.saveFiles([fileURL]) { saved in
+                if saved {
+                    photosAlertMessage = "Your Reading Wrapped card has been saved."
+                    showingPhotosSuccessAlert = true
+                }
+            }
         }
         #endif
     }
@@ -600,7 +609,16 @@ public struct ReadingWrappedView: View {
         }
         
         self.exportedFileURL = fileURL
+        #if canImport(UIKit)
         self.showingDocumentPicker = true
+        #elseif canImport(AppKit)
+        MacFileExportPresenter.saveFiles([fileURL]) { saved in
+            if saved {
+                photosAlertMessage = "Your Reading Wrapped card has been saved."
+                showingPhotosSuccessAlert = true
+            }
+        }
+        #endif
     }
     
     private func decrementMonth() {

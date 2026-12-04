@@ -108,6 +108,7 @@ public struct UpdateProgressSheet: View {
         
         book.updatedAt = Date()
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
         dismiss()
     }
 }

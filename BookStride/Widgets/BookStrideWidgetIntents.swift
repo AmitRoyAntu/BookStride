@@ -50,5 +50,21 @@ public struct FinishReadingActivityIntent: AppIntent {
         return .result()
     }
 }
+
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, *)
+public struct OpenBookPickerFromWidgetIntent: AppIntent {
+    public static var title: LocalizedStringResource = "Start New Reading Session"
+    public static var description = IntentDescription("Open BookStride to select a book and begin a reading session.")
+    public static var openAppWhenRun: Bool = true
+    
+    public init() {}
+    
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        ExternalSyncQueue.setPendingLaunchAction("start")
+        ReadingTimerService.shared.shouldTriggerBookPicker = true
+        return .result()
+    }
+}
 #endif
 

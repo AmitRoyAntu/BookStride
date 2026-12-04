@@ -11,9 +11,11 @@ import UniformTypeIdentifiers
 
 public enum LibrarySortOption: String, CaseIterable, Identifiable {
     case recentlyAdded = "Recently Added"
+    case lastRead = "Last Read"
     case title = "Title (A-Z)"
     case author = "Author (A-Z)"
     case progress = "Progress"
+    case rating = "Highest Rated"
     
     public var id: String { rawValue }
 }
@@ -37,6 +39,8 @@ public struct LibraryView: View {
     @Query private var allBooks: [Book]
     
     @AppStorage("libraryLayoutMode") private var layoutMode: LibraryLayoutMode = .grid
+    @AppStorage("libraryGroupBookshelfByStatus") private var groupBookshelfByStatus: Bool = false
+    @ObservedObject private var timerService = ReadingTimerService.shared
     @State private var selectedDetailBook: Book? = nil
     @State private var selectedStatusFilter: ReadingStatus? = nil
     @State private var sortOption: LibrarySortOption = .recentlyAdded
@@ -48,6 +52,8 @@ public struct LibraryView: View {
     @State private var showingImportErrorAlert: Bool = false
     @State private var bookToDelete: Book?
     @State private var showingDeleteConfirmation: Bool = false
+    @State private var bookForProgressUpdate: Book? = nil
+    @State private var showingSessionConflictAlert: Bool = false
     
     public init() {}
     
@@ -72,12 +78,21 @@ public struct LibraryView: View {
         switch sortOption {
         case .recentlyAdded:
             list.sort { $0.createdAt > $1.createdAt }
+        case .lastRead:
+            list.sort { ($0.lastReadingDate ?? $0.updatedAt) > ($1.lastReadingDate ?? $1.updatedAt) }
         case .title:
             list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         case .author:
             list.sort { $0.author.localizedCaseInsensitiveCompare($1.author) == .orderedAscending }
         case .progress:
             list.sort { $0.progressFraction > $1.progressFraction }
+        case .rating:
+            list.sort {
+                let r1 = $0.rating ?? 0
+                let r2 = $1.rating ?? 0
+                if r1 != r2 { return r1 > r2 }
+                return $0.updatedAt > $1.updatedAt
+            }
         }
         
         return list
@@ -95,6 +110,7 @@ public struct LibraryView: View {
                                 filterButton(title: "Currently Reading", status: .currentlyReading)
                                 filterButton(title: "Want to Read", status: .wantToRead)
                                 filterButton(title: "Finished", status: .finished)
+                                filterButton(title: "Abandoned", status: .abandoned)
                             }
                             .padding(.leading, 24)
                             .padding(.trailing, 8)
@@ -125,10 +141,25 @@ public struct LibraryView: View {
                     } else if layoutMode == .bookshelf {
                         WoodenBookshelfView(
                             books: filteredAndSortedBooks,
-                            availableWidth: outerGeo.size.width
-                        ) { book in
-                            selectedDetailBook = book
-                        }
+                            availableWidth: outerGeo.size.width,
+                            groupByStatus: groupBookshelfByStatus && selectedStatusFilter == nil,
+                            onSelectBook: { book in
+                                selectedDetailBook = book
+                            },
+                            onStartReading: { book in
+                                startReadingSession(for: book)
+                            },
+                            onUpdateProgress: { book in
+                                bookForProgressUpdate = book
+                            },
+                            onMarkFinished: { book in
+                                markBookAsFinished(book)
+                            },
+                            onDeleteBook: { book in
+                                bookToDelete = book
+                                showingDeleteConfirmation = true
+                            }
+                        )
                     } else {
                         LazyVGrid(columns: LayoutConstants.libraryColumns, spacing: 28) {
                             ForEach(filteredAndSortedBooks) { book in
@@ -137,6 +168,8 @@ public struct LibraryView: View {
                                 } label: {
                                     BookCardView(
                                         book: book,
+                                        onStartReading: { startReadingSession(for: book) },
+                                        onUpdateProgress: { bookForProgressUpdate = book },
                                         onMarkFinished: { markBookAsFinished(book) },
                                         onDelete: {
                                             bookToDelete = book
@@ -217,6 +250,14 @@ public struct LibraryView: View {
         }
         .sheet(item: $importedMetadataToReview) { metadata in
             ImportBookReviewSheet(metadata: metadata)
+        }
+        .sheet(item: $bookForProgressUpdate) { book in
+            UpdateProgressSheet(book: book)
+        }
+        .alert("Session in Progress", isPresented: $showingSessionConflictAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("A reading session is already active for \"\(timerService.activeState?.bookTitle ?? "another book")\". Please pause or finish it before starting another.")
         }
         .alert("Import Failed", isPresented: $showingImportErrorAlert) {
             Button("OK", role: .cancel) {}
@@ -345,6 +386,25 @@ public struct LibraryView: View {
                     .cornerRadius(8)
             }
             .buttonStyle(.plain)
+            
+            if layoutMode == .bookshelf && selectedStatusFilter == nil {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        groupBookshelfByStatus.toggle()
+                    }
+                } label: {
+                    Image(systemName: groupBookshelfByStatus ? "rectangle.3.group.fill" : "rectangle.3.group")
+                        .font(.subheadline)
+                        .foregroundColor(groupBookshelfByStatus ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
+                        .background(groupBookshelfByStatus ? BookStrideTheme.forestGreen.opacity(0.12) : Color.clear)
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .help("Group shelves by reading status")
+                .accessibilityLabel("Group shelves by reading status")
+            }
         }
         .padding(3)
         .background(BookStrideTheme.cardLight)
@@ -370,10 +430,33 @@ public struct LibraryView: View {
             return "No books matched \"\(searchText)\". Try another query."
         } else if selectedStatusFilter == .currentlyReading {
             return "You have no books marked as currently reading. Pick a book from your want-to-read shelf or add a new one."
+        } else if selectedStatusFilter == .wantToRead {
+            return "Add books you'd like to read next to build your reading queue."
         } else if selectedStatusFilter == .finished {
             return "Finished books will appear here once you complete them."
+        } else if selectedStatusFilter == .abandoned {
+            return "Books you've paused or set aside will appear here."
         } else {
             return "Add your first book to track reading sessions, notes, and milestones."
+        }
+    }
+    
+    private func startReadingSession(for book: Book) {
+        if timerService.activeState?.bookId == book.id {
+            timerService.shouldOpenTimerModal = true
+            return
+        }
+        let started = timerService.startSession(
+            bookId: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            coverColorHex: book.coverColorHex,
+            startPage: book.currentPage
+        )
+        if started {
+            timerService.shouldOpenTimerModal = true
+        } else {
+            showingSessionConflictAlert = true
         }
     }
     
@@ -385,11 +468,13 @@ public struct LibraryView: View {
         }
         book.updatedAt = Date()
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
     }
     
     private func deleteBook(_ book: Book) {
         modelContext.delete(book)
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
     }
 }
 

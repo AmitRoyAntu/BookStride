@@ -140,6 +140,7 @@ public struct ManualSessionSheet: View {
         if let st = s.startPage { startPageString = "\(st)" }
         if let en = s.endPage { endPageString = "\(en)" }
         notes = s.notes ?? ""
+        updateBookProgress = false
     }
     
     private func saveSession() {
@@ -202,17 +203,26 @@ public struct ManualSessionSheet: View {
         }
         
         if updateBookProgress, let book = chosenBook, let end = endPage, end > 0 {
-            book.currentPage = end
-            if let total = book.totalPages, end >= total {
+            let isBackdated = (book.lastReadingDate != nil && date < book.lastReadingDate!)
+            let targetPage = isBackdated ? max(book.currentPage ?? 0, end) : end
+            book.currentPage = targetPage
+            if let total = book.totalPages, targetPage >= total {
                 book.status = .finished
                 if book.finishDate == nil {
                     book.finishDate = date
+                }
+            } else if book.status == .wantToRead {
+                book.status = .currentlyReading
+                if book.startDate == nil {
+                    book.startDate = date
                 }
             }
             book.updatedAt = Date()
         }
         
         try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
+        IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
         dismiss()
     }
 }

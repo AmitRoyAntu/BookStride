@@ -14,6 +14,7 @@ public enum ReadingStatisticsServiceTests {
         testAnalyticsAggregationAndAverages()
         testBookDistributionAggregation()
         testHeatmapIntensityMapping()
+        testFilteredBooksFinishedAndYearlyChallenge()
         print("✅ ReadingStatisticsServiceTests passed successfully.\n")
     }
     
@@ -104,6 +105,38 @@ public enum ReadingStatisticsServiceTests {
         let todayPoint = analytics.heatmapPoints.first { cal.isDate($0.date, inSameDayAs: now) }
         assert(todayPoint != nil, "Today point must exist in heatmap")
         assert(todayPoint?.intensity == 4, "Intensity should be 4 when goal is met, got \(String(describing: todayPoint?.intensity))")
+    }
+    
+    private static func testFilteredBooksFinishedAndYearlyChallenge() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 7, day: 1))!
+        let oldFinish = cal.date(from: DateComponents(year: 2025, month: 5, day: 10))!
+        let recentFinish = cal.date(from: DateComponents(year: 2026, month: 6, day: 25))!
+        
+        let oldBook = BookDTO(id: UUID(), title: "Old Book", status: ReadingStatus.finished.rawValue, finishDate: oldFinish)
+        let recentBook = BookDTO(id: UUID(), title: "Recent Book", status: ReadingStatus.finished.rawValue, finishDate: recentFinish)
+        
+        let analytics30 = ReadingStatisticsService.computeAnalytics(
+            sessions: [],
+            books: [oldBook, recentBook],
+            filter: .last30Days,
+            dailyGoalMinutes: 30,
+            now: now,
+            calendar: cal
+        )
+        assert(analytics30.summary.totalBooksFinishedCount == 2, "All-time finished count should be 2")
+        assert(analytics30.summary.booksFinishedInPeriodCount == 1, "Only 1 book finished in last 30 days")
+        
+        let challenge = ReadingStatisticsService.computeYearlyChallengeProgress(
+            books: [oldBook, recentBook],
+            targetBooks: 12,
+            year: 2026,
+            now: now,
+            calendar: cal
+        )
+        assert(challenge.finishedBooksCount == 1, "Only 1 book finished in 2026")
+        assert(challenge.paceDelta < 0, "1 book finished by July against 12/year target should be behind pace")
     }
 }
 

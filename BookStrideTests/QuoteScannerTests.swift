@@ -14,6 +14,7 @@ public struct QuoteScannerTests {
         testPageNumberParsing()
         testLineCleaningAndHyphenJoining()
         testHeaderAndFooterPageExtraction()
+        testParagraphBreakPreservationFromBoundingBoxes()
         print("✅ QuoteScannerTests passed successfully.")
     }
     
@@ -55,5 +56,18 @@ public struct QuoteScannerTests {
         let (cleanedH, pageH) = QuoteTextProcessor.cleanExtractedLines(linesWithHeader)
         assert(pageH == 42, "Expected page 42, got \(String(describing: pageH))")
         assert(cleanedH.contains("It was a bright cold day in April"), "Cleaned text missing body")
+    }
+    
+    private static func testParagraphBreakPreservationFromBoundingBoxes() {
+        // Vision boxes: y=1.0 is top, y=0.0 is bottom. Line height ~0.04.
+        let observations: [(text: String, boundingBox: CGRect)] = [
+            ("First line of para-", CGRect(x: 0.1, y: 0.80, width: 0.8, height: 0.04)),
+            ("graph one continues here.", CGRect(x: 0.1, y: 0.74, width: 0.8, height: 0.04)),
+            ("Second paragraph starts after gap.", CGRect(x: 0.1, y: 0.62, width: 0.8, height: 0.04)),
+            ("p. 112", CGRect(x: 0.45, y: 0.10, width: 0.1, height: 0.03))
+        ]
+        let (cleaned, page) = QuoteTextProcessor.cleanExtractedObservations(observations)
+        assert(page == 112, "Expected page 112, got \(String(describing: page))")
+        assert(cleaned == "First line of paragraph one continues here.\n\nSecond paragraph starts after gap.", "Paragraph break or hyphen joining mismatch: '\(cleaned)'")
     }
 }

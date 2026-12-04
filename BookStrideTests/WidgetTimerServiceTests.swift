@@ -15,6 +15,8 @@ public enum WidgetTimerServiceTests {
         testWidgetSnapshotStateTransitions()
         testWidgetActionDebounceProtection()
         testTodayProgressCalculation()
+        testFinishFromWidgetEnqueuesCompletion()
+        testExternalSyncQueuePageAndLaunchActions()
         print("✅ WidgetTimerServiceTests passed successfully.\n")
     }
     
@@ -143,6 +145,51 @@ public enum WidgetTimerServiceTests {
             dailyGoalSeconds: 1800
         )
         assert(widgetSnap.todayProgressFraction == 1.0, "Progress fraction must be clamped to max 1.0")
+    }
+    
+    private static func testFinishFromWidgetEnqueuesCompletion() {
+        let suite = "test_finish_widget_\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let service = ReadingTimerService(userDefaults: defaults)
+        
+        let bookId = UUID()
+        let t0 = Date(timeIntervalSince1970: 10_000)
+        assert(service.startSession(bookId: bookId, bookTitle: "Dune", bookAuthor: "Frank Herbert", coverColorHex: "gold", startPage: 10, now: t0))
+        
+        let t1 = t0.addingTimeInterval(900)
+        let snapshot = service.finishSessionFromWidget(now: t1)
+        assert(snapshot != nil, "finishSessionFromWidget must return completed snapshot")
+        assert(snapshot?.accumulatedActiveSeconds == 900, "Active seconds should be 900")
+        assert(service.activeState == nil, "Active state must be cleared after finish")
+        
+        let drained = ExternalSyncQueue.drainCompletedSessions(userDefaults: defaults)
+        assert(drained.count == 1, "Expected 1 queued completion, got \(drained.count)")
+        assert(drained[0].bookId == bookId, "Queued completion bookId should match")
+        assert(drained[0].accumulatedActiveSeconds == 900, "Queued completion seconds should match")
+        
+        let drainedAgain = ExternalSyncQueue.drainCompletedSessions(userDefaults: defaults)
+        assert(drainedAgain.isEmpty, "Queue must be empty after drain")
+        assert(AppGroupConfig.timerWidgetKind == "BookStrideReadingTimerWidget", "Widget kind constant must match BookStrideTimerWidget.kind")
+    }
+    
+    private static func testExternalSyncQueuePageAndLaunchActions() {
+        let suite = "test_external_sync_\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let b1 = UUID()
+        let b2 = UUID()
+        
+        ExternalSyncQueue.enqueuePageUpdate(PendingBookProgressUpdate(bookId: b1, newPage: 50), userDefaults: defaults)
+        ExternalSyncQueue.enqueuePageUpdate(PendingBookProgressUpdate(bookId: b1, newPage: 85), userDefaults: defaults)
+        ExternalSyncQueue.enqueuePageUpdate(PendingBookProgressUpdate(bookId: b2, newPage: 120), userDefaults: defaults)
+        
+        let updates = ExternalSyncQueue.drainPageUpdates(userDefaults: defaults)
+        assert(updates.count == 2, "Updates should deduplicate per bookId")
+        assert(updates.first(where: { $0.bookId == b1 })?.newPage == 85, "Latest page update should win")
+        assert(ExternalSyncQueue.drainPageUpdates(userDefaults: defaults).isEmpty, "Page queue must clear after drain")
+        
+        ExternalSyncQueue.setPendingLaunchAction("start", userDefaults: defaults)
+        assert(ExternalSyncQueue.consumePendingLaunchAction(userDefaults: defaults) == "start", "Launch action should be consumed once")
+        assert(ExternalSyncQueue.consumePendingLaunchAction(userDefaults: defaults) == nil, "Launch action should clear after consumption")
     }
 }
 

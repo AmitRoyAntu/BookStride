@@ -17,6 +17,7 @@ public enum AppleBooksAndImportTests {
         testModelSourceFormatAccessors()
         testExtractMetadataMethodSignature()
         testIncomingShareItemEncodingAndAppleBooksSupport()
+        testEPUBCentralDirectoryAndCoverExtraction()
         print("✅ AppleBooksAndImportTests passed successfully.\n")
     }
     
@@ -152,5 +153,127 @@ public enum AppleBooksAndImportTests {
         } catch {
             assert(false, "IncomingShareItem must encode/decode cleanly: \(error)")
         }
+    }
+    
+    private static func testEPUBCentralDirectoryAndCoverExtraction() {
+        let containerXML = """
+        <?xml version="1.0"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+            <rootfiles>
+                <rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/>
+            </rootfiles>
+        </container>
+        """
+        let opfXML = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>The Pragmatic Reader</dc:title>
+                <dc:creator>Ada Lovelace</dc:creator>
+                <dc:description>&lt;p&gt;Notes &amp;amp; <i>wisdom</i>&lt;/p&gt;</dc:description>
+                <meta name="cover" content="cover-image-id"/>
+            </metadata>
+            <manifest>
+                <item id="cover-image-id" href="images/cover.png" media-type="image/png"/>
+            </manifest>
+        </package>
+        """
+        let fakeCoverBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        
+        let zipData = buildStoredZipWithDataDescriptorAndCD(entries: [
+            ("META-INF/container.xml", Data(containerXML.utf8)),
+            ("OEBPS/package.opf", Data(opfXML.utf8)),
+            ("OEBPS/images/cover.png", fakeCoverBytes)
+        ])
+        
+        do {
+            let meta = try BookImportService.parseEPUBData(zipData, fileName: "pragmatic.epub")
+            assert(meta.title == "The Pragmatic Reader", "EPUB title mismatch: \(meta.title)")
+            assert(meta.author == "Ada Lovelace", "EPUB author mismatch: \(meta.author)")
+            assert(meta.coverImageData == fakeCoverBytes, "EPUB cover image should be extracted")
+            assert(meta.bookDescription == "Notes & wisdom", "Description HTML/entities should be cleaned, got: \(String(describing: meta.bookDescription))")
+        } catch {
+            assert(false, "parseEPUBData should succeed on data-descriptor ZIP with Central Directory: \(error)")
+        }
+    }
+    
+    private static func buildStoredZipWithDataDescriptorAndCD(entries: [(name: String, content: Data)]) -> Data {
+        var archive = Data()
+        var cdRecords: [(nameData: Data, size: UInt32, localOffset: UInt32)] = []
+        
+        func appendLE16(_ data: inout Data, _ val: UInt16) {
+            data.append(UInt8(val & 0xFF))
+            data.append(UInt8((val >> 8) & 0xFF))
+        }
+        func appendLE32(_ data: inout Data, _ val: UInt32) {
+            data.append(UInt8(val & 0xFF))
+            data.append(UInt8((val >> 8) & 0xFF))
+            data.append(UInt8((val >> 16) & 0xFF))
+            data.append(UInt8((val >> 24) & 0xFF))
+        }
+        
+        for entry in entries {
+            let localOffset = UInt32(archive.count)
+            let nameData = Data(entry.name.utf8)
+            let size = UInt32(entry.content.count)
+            
+            // Local file header with compressedSize == 0 (simulating bit-3 Data Descriptor)
+            appendLE32(&archive, 0x04034b50)
+            appendLE16(&archive, 20)
+            appendLE16(&archive, 0x0008) // data descriptor flag
+            appendLE16(&archive, 0)      // stored
+            appendLE16(&archive, 0)
+            appendLE16(&archive, 0)
+            appendLE32(&archive, 0)
+            appendLE32(&archive, 0)      // zero compressedSize in local header
+            appendLE32(&archive, 0)      // zero uncompressedSize in local header
+            appendLE16(&archive, UInt16(nameData.count))
+            appendLE16(&archive, 0)
+            archive.append(nameData)
+            archive.append(entry.content)
+            // Data descriptor after data
+            appendLE32(&archive, 0x08074b50)
+            appendLE32(&archive, 0)
+            appendLE32(&archive, size)
+            appendLE32(&archive, size)
+            
+            cdRecords.append((nameData, size, localOffset))
+        }
+        
+        let cdOffset = UInt32(archive.count)
+        var cdData = Data()
+        for rec in cdRecords {
+            appendLE32(&cdData, 0x02014b50)
+            appendLE16(&cdData, 20)
+            appendLE16(&cdData, 20)
+            appendLE16(&cdData, 0x0008)
+            appendLE16(&cdData, 0)
+            appendLE16(&cdData, 0)
+            appendLE16(&cdData, 0)
+            appendLE32(&cdData, 0)
+            appendLE32(&cdData, rec.size)
+            appendLE32(&cdData, rec.size)
+            appendLE16(&cdData, UInt16(rec.nameData.count))
+            appendLE16(&cdData, 0)
+            appendLE16(&cdData, 0)
+            appendLE16(&cdData, 0)
+            appendLE16(&cdData, 0)
+            appendLE32(&cdData, 0)
+            appendLE32(&cdData, rec.localOffset)
+            cdData.append(rec.nameData)
+        }
+        archive.append(cdData)
+        
+        // End of Central Directory
+        appendLE32(&archive, 0x06054b50)
+        appendLE16(&archive, 0)
+        appendLE16(&archive, 0)
+        appendLE16(&archive, UInt16(cdRecords.count))
+        appendLE16(&archive, UInt16(cdRecords.count))
+        appendLE32(&archive, UInt32(cdData.count))
+        appendLE32(&archive, cdOffset)
+        appendLE16(&archive, 0)
+        
+        return archive
     }
 }

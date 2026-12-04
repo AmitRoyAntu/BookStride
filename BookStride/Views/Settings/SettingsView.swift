@@ -26,12 +26,16 @@ public struct SettingsView: View {
     @State private var hasYearlyBooksGoal: Bool = true
     
     // Display Preferences
-    @AppStorage("BookStride_preferred_duration_style") private var preferredDurationStyle: String = "full"
+    @AppStorage(Formatters.preferredDurationStyleKey) private var preferredDurationStyle: String = "full"
     
     // Notifications state
-    @State private var enableDailyReminder: Bool = false
+    @AppStorage("BookStride_enableDailyReminder") private var enableDailyReminder: Bool = false
+    @AppStorage("BookStride_reminderHour") private var storedReminderHour: Int = 20
+    @AppStorage("BookStride_reminderMinute") private var storedReminderMinute: Int = 0
     @State private var reminderTime: Date = Calendar.current.date(bySettingHour: 20, minute: 0, second: 0, of: Date()) ?? Date()
     @State private var showingPermissionDeniedAlert: Bool = false
+    @State private var latestAutoBackupDate: Date? = nil
+    @State private var showingRestoreAutoBackupConfirmation: Bool = false
     
     // Backup & Export
     @State private var showingJSONExportDialog: Bool = false
@@ -89,6 +93,8 @@ public struct SettingsView: View {
         .navigationTitle("Settings")
         .onAppear {
             loadGoalValues()
+            loadReminderState()
+            refreshAutoBackupStatus()
         }
         .alert(alertTitle, isPresented: $showingAlert) {
             Button("OK", role: .cancel) {}
@@ -373,22 +379,57 @@ public struct SettingsView: View {
             Divider()
                 .overlay(BookStrideTheme.borderLight)
             
-            HStack {
-                Text("Offline-first:")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(BookStrideTheme.mutedSlate)
-                Spacer()
-                Text("All data is stored locally on this device")
-                    .font(.caption)
-                    .foregroundColor(BookStrideTheme.mutedSlate)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Automatic Local Backups")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        if let backupDate = latestAutoBackupDate {
+                            Text("Last saved: \(Formatters.formatDate(backupDate, style: .dateTime))")
+                                .font(.caption)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        } else {
+                            Text("Saved automatically in Documents/Backups when books exist")
+                                .font(.caption)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                    }
+                    Spacer()
+                    if latestAutoBackupDate != nil {
+                        Button("Restore Latest") {
+                            showingRestoreAutoBackupConfirmation = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                }
+                
+                HStack {
+                    Text("Offline-first:")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                    Spacer()
+                    Text("All data is stored locally on this device")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                }
             }
+        }
+        .confirmationDialog("Restore Latest Auto-Backup?", isPresented: $showingRestoreAutoBackupConfirmation, titleVisibility: .visible) {
+            Button("Restore Latest Backup") {
+                restoreLatestAutoBackup()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will merge and update books, reading sessions, goals, and journal entries from your most recent automatic backup.")
         }
         .confirmationDialog("Export Full Backup", isPresented: $showingJSONExportDialog, titleVisibility: .visible) {
             Button("Save to Files (iCloud / Local)") {
-                showingDocumentPicker = true
+                presentFileSaveForExportedURLs()
             }
             Button("Share via AirDrop or Apps...") {
-                showingShareSheet = true
+                presentShareForExportedURLs()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -396,10 +437,10 @@ public struct SettingsView: View {
         }
         .confirmationDialog("Export Spreadsheets", isPresented: $showingCSVExportDialog, titleVisibility: .visible) {
             Button("Save to Files (iCloud / Local)") {
-                showingDocumentPicker = true
+                presentFileSaveForExportedURLs()
             }
             Button("Share via AirDrop or Apps...") {
-                showingShareSheet = true
+                presentShareForExportedURLs()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -412,6 +453,8 @@ public struct SettingsView: View {
         settingsCard(title: "Evaluation & Demo Data") {
             Button {
                 SampleDataService.populateSampleData(in: modelContext)
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
                 showingSampleDataPopulatedNotice = true
             } label: {
                 HStack {
@@ -553,6 +596,46 @@ public struct SettingsView: View {
         g.yearlyBookTarget = hasYearlyBooksGoal ? yearlyBooks : nil
         g.updatedAt = Date()
         try? modelContext.save()
+        IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
+    }
+    
+    private func loadReminderState() {
+        if let storedDate = Calendar.current.date(bySettingHour: storedReminderHour, minute: storedReminderMinute, second: 0, of: Date()) {
+            reminderTime = storedDate
+        }
+        Task {
+            await notificationService.checkStatus()
+            let hasPending = await notificationService.hasPendingDailyReminder()
+            await MainActor.run {
+                if hasPending && !enableDailyReminder {
+                    enableDailyReminder = true
+                } else if enableDailyReminder && !notificationService.isAuthorized {
+                    enableDailyReminder = false
+                }
+            }
+        }
+    }
+    
+    private func refreshAutoBackupStatus() {
+        let latestURL = DataExportService.localBackupsDirectory.appendingPathComponent("BookStride_Latest_Backup.json")
+        if FileManager.default.fileExists(atPath: latestURL.path),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: latestURL.path),
+           let modDate = attrs[.modificationDate] as? Date {
+            latestAutoBackupDate = modDate
+        } else {
+            latestAutoBackupDate = nil
+        }
+    }
+    
+    private func restoreLatestAutoBackup() {
+        let latestURL = DataExportService.localBackupsDirectory.appendingPathComponent("BookStride_Latest_Backup.json")
+        do {
+            let data = try Data(contentsOf: latestURL)
+            try importBackupData(data)
+        } catch {
+            importErrorMessage = "Failed to restore automatic backup: \(error.localizedDescription)"
+            showingAlert = true
+        }
     }
     
     private func handleReminderToggle(_ isEnabled: Bool) {
@@ -560,7 +643,9 @@ public struct SettingsView: View {
             Task {
                 let granted = await notificationService.requestAuthorization()
                 if granted {
-                    scheduleReminder(at: reminderTime)
+                    await MainActor.run {
+                        scheduleReminder(at: reminderTime)
+                    }
                 } else {
                     await MainActor.run {
                         enableDailyReminder = false
@@ -577,11 +662,35 @@ public struct SettingsView: View {
         let cal = Calendar.current
         let hour = cal.component(.hour, from: date)
         let minute = cal.component(.minute, from: date)
+        storedReminderHour = hour
+        storedReminderMinute = minute
         notificationService.scheduleDailyReminder(hour: hour, minute: minute)
     }
     
     private func exportData() {
         prepareJSONBackupExport()
+    }
+    
+    private func presentFileSaveForExportedURLs() {
+        #if canImport(UIKit)
+        showingDocumentPicker = true
+        #elseif canImport(AppKit)
+        MacFileExportPresenter.saveFiles(exportedURLs) { success in
+            if success {
+                importSuccessMessage = "Files saved successfully to the selected location."
+                importErrorMessage = nil
+                showingAlert = true
+            }
+        }
+        #endif
+    }
+    
+    private func presentShareForExportedURLs() {
+        #if canImport(UIKit)
+        showingShareSheet = true
+        #elseif canImport(AppKit)
+        MacFileExportPresenter.shareItems(exportedURLs)
+        #endif
     }
     
     private func prepareJSONBackupExport() {
@@ -592,6 +701,7 @@ public struct SettingsView: View {
                 author: b.author,
                 coverColorHex: b.coverColorHex,
                 coverIcon: b.coverIcon,
+                coverImageData: DataExportService.normalizedBackupCoverData(b.coverImageData),
                 totalPages: b.totalPages,
                 currentPage: b.currentPage,
                 status: b.statusRawValue,
@@ -671,6 +781,7 @@ public struct SettingsView: View {
                 author: b.author,
                 coverColorHex: b.coverColorHex,
                 coverIcon: b.coverIcon,
+                coverImageData: DataExportService.normalizedBackupCoverData(b.coverImageData),
                 totalPages: b.totalPages,
                 currentPage: b.currentPage,
                 status: b.statusRawValue,
@@ -750,8 +861,9 @@ public struct SettingsView: View {
             
             try modelContext.save()
             
-            // Sync empty session to widget
-            ReadingTimerService.shared.updateWidgetSnapshot()
+            // Sync empty session and book cache to widget & Shortcuts
+            IncomingShareProcessor.refreshBookCache(in: modelContext)
+            IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
             
             importSuccessMessage = "All library books, sessions, and journal notes have been cleared."
             importErrorMessage = nil
@@ -806,7 +918,20 @@ public struct SettingsView: View {
             }
             
             do {
-                let package = try DataExportService.parseAndValidateJSON(data)
+                try importBackupData(data)
+            } catch {
+                importErrorMessage = error.localizedDescription
+                showingAlert = true
+            }
+            
+        case .failure(let error):
+            importErrorMessage = error.localizedDescription
+            showingAlert = true
+        }
+    }
+    
+    private func importBackupData(_ data: Data) throws {
+        let package = try DataExportService.parseAndValidateJSON(data)
                 
                 // Import into SwiftData with duplicate avoidance by ID
                 var bookMap: [UUID: Book] = [:]
@@ -821,6 +946,9 @@ public struct SettingsView: View {
                         existing.author = bDTO.author
                         existing.coverColorHex = bDTO.coverColorHex
                         existing.coverIcon = bDTO.coverIcon
+                        if let coverData = bDTO.coverImageData {
+                            existing.coverImageData = coverData
+                        }
                         existing.totalPages = bDTO.totalPages
                         existing.currentPage = bDTO.currentPage
                         existing.statusRawValue = bDTO.status
@@ -837,6 +965,7 @@ public struct SettingsView: View {
                             id: bDTO.id,
                             title: bDTO.title,
                             author: bDTO.author,
+                            coverImageData: bDTO.coverImageData,
                             coverColorHex: bDTO.coverColorHex,
                             coverIcon: bDTO.coverIcon,
                             totalPages: bDTO.totalPages,
@@ -939,20 +1068,12 @@ public struct SettingsView: View {
                 try modelContext.save()
                 loadGoalValues()
                 
-                // Sync updated reading progress to Widget
-                ReadingTimerService.shared.updateWidgetSnapshot()
+                // Sync updated reading progress and book cache to Widget & Shortcuts
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
                 
                 importSuccessMessage = "Successfully imported \(package.books.count) books, \(package.sessions.count) sessions, and \(package.journalEntries.count) journal notes."
                 importErrorMessage = nil
                 showingAlert = true
-            } catch {
-                importErrorMessage = error.localizedDescription
-                showingAlert = true
-            }
-            
-        case .failure(let error):
-            importErrorMessage = error.localizedDescription
-            showingAlert = true
-        }
     }
 }

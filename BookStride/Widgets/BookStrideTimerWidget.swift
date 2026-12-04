@@ -90,7 +90,7 @@ public struct ReadingTimerTimelineProvider: TimelineProvider {
 // MARK: - Widget Root Configuration
 
 public struct BookStrideTimerWidget: Widget {
-    public static let kind: String = "BookStrideReadingTimerWidget"
+    public static let kind: String = AppGroupConfig.timerWidgetKind
     
     public init() {}
     
@@ -130,7 +130,13 @@ public struct BookStrideTimerWidgetEntryView: View {
                 SmallReadingTimerWidgetView(snapshot: entry.snapshot)
             }
         }
-        .widgetURL(URL(string: AppGroupConfig.widgetURLString))
+        .widgetURL(
+            URL(
+                string: (entry.snapshot.state == .idle || entry.snapshot.state == .finished)
+                    ? AppGroupConfig.widgetStartURLString
+                    : AppGroupConfig.widgetURLString
+            )
+        )
         #else
         SmallReadingTimerWidgetView(snapshot: entry.snapshot)
         #endif
@@ -254,32 +260,44 @@ public struct SmallReadingTimerWidgetView: View {
     @ViewBuilder
     private var actionButton: some View {
         #if canImport(AppIntents)
-        if #available(iOS 17.0, *) {
-            Button(intent: ToggleReadingTimerIntent()) {
-                HStack(spacing: 6) {
-                    Image(systemName: actionButtonIcon)
-                        .font(.system(size: 11, weight: .bold))
-                    Text(actionButtonText)
-                        .font(.system(size: 11, weight: .semibold))
+        if #available(iOS 17.0, macOS 14.0, *) {
+            if snapshot.state == .idle || snapshot.state == .finished {
+                Button(intent: OpenBookPickerFromWidgetIntent()) {
+                    actionButtonLabel
                 }
-                .foregroundColor(actionButtonTextColor)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(actionButtonBackground)
-                .cornerRadius(12)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(BookStrideTheme.borderLight, lineWidth: 1)
-                )
+                .buttonStyle(.plain)
+                .accessibilityLabel(actionButtonVoiceOverLabel)
+            } else {
+                Button(intent: ToggleReadingTimerIntent()) {
+                    actionButtonLabel
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(actionButtonVoiceOverLabel)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(actionButtonVoiceOverLabel)
         } else {
             fallbackActionButton
         }
         #else
         fallbackActionButton
         #endif
+    }
+    
+    private var actionButtonLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: actionButtonIcon)
+                .font(.system(size: 11, weight: .bold))
+            Text(actionButtonText)
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundColor(actionButtonTextColor)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(actionButtonBackground)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+        )
     }
     
     private var fallbackActionButton: some View {
@@ -525,32 +543,44 @@ public struct MediumReadingTimerWidgetView: View {
     @ViewBuilder
     private var actionButton: some View {
         #if canImport(AppIntents)
-        if #available(iOS 17.0, *) {
-            Button(intent: ToggleReadingTimerIntent()) {
-                HStack(spacing: 6) {
-                    Image(systemName: actionButtonIcon)
-                        .font(.system(size: 11, weight: .bold))
-                    Text(actionButtonText)
-                        .font(.system(size: 12, weight: .semibold))
+        if #available(iOS 17.0, macOS 14.0, *) {
+            if snapshot.state == .idle || snapshot.state == .finished {
+                Button(intent: OpenBookPickerFromWidgetIntent()) {
+                    mediumActionButtonLabel
                 }
-                .foregroundColor(actionButtonTextColor)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(actionButtonBackground)
-                .cornerRadius(12)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(BookStrideTheme.borderLight, lineWidth: 1)
-                )
+                .buttonStyle(.plain)
+                .accessibilityLabel(actionButtonVoiceOverLabel)
+            } else {
+                Button(intent: ToggleReadingTimerIntent()) {
+                    mediumActionButtonLabel
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(actionButtonVoiceOverLabel)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(actionButtonVoiceOverLabel)
         } else {
             fallbackActionButton
         }
         #else
         fallbackActionButton
         #endif
+    }
+    
+    private var mediumActionButtonLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: actionButtonIcon)
+                .font(.system(size: 11, weight: .bold))
+            Text(actionButtonText)
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundColor(actionButtonTextColor)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(actionButtonBackground)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+        )
     }
     
     private var fallbackActionButton: some View {

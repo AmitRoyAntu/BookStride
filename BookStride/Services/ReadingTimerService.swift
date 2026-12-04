@@ -15,6 +15,8 @@ public struct ActiveSessionState: Codable, Equatable {
     public var sessionId: UUID
     public var bookId: UUID?
     public var bookTitle: String
+    public var bookAuthor: String
+    public var coverColorHex: String
     public var startedAt: Date
     public var lastResumedAt: Date?
     public var lastPausedAt: Date?
@@ -27,6 +29,8 @@ public struct ActiveSessionState: Codable, Equatable {
         sessionId: UUID = UUID(),
         bookId: UUID? = nil,
         bookTitle: String = "Untitled",
+        bookAuthor: String = "",
+        coverColorHex: String = "forest",
         startedAt: Date = Date(),
         lastResumedAt: Date? = nil,
         lastPausedAt: Date? = nil,
@@ -38,6 +42,8 @@ public struct ActiveSessionState: Codable, Equatable {
         self.sessionId = sessionId
         self.bookId = bookId
         self.bookTitle = bookTitle
+        self.bookAuthor = bookAuthor
+        self.coverColorHex = coverColorHex
         self.startedAt = startedAt
         self.lastResumedAt = lastResumedAt
         self.lastPausedAt = lastPausedAt
@@ -45,6 +51,22 @@ public struct ActiveSessionState: Codable, Equatable {
         self.pausedDurationSeconds = pausedDurationSeconds
         self.isPaused = isPaused
         self.startPage = startPage
+    }
+    
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try container.decode(UUID.self, forKey: .sessionId)
+        self.bookId = try container.decodeIfPresent(UUID.self, forKey: .bookId)
+        self.bookTitle = try container.decodeIfPresent(String.self, forKey: .bookTitle) ?? "Untitled"
+        self.bookAuthor = try container.decodeIfPresent(String.self, forKey: .bookAuthor) ?? ""
+        self.coverColorHex = try container.decodeIfPresent(String.self, forKey: .coverColorHex) ?? "forest"
+        self.startedAt = try container.decode(Date.self, forKey: .startedAt)
+        self.lastResumedAt = try container.decodeIfPresent(Date.self, forKey: .lastResumedAt)
+        self.lastPausedAt = try container.decodeIfPresent(Date.self, forKey: .lastPausedAt)
+        self.accumulatedActiveSeconds = try container.decodeIfPresent(Int.self, forKey: .accumulatedActiveSeconds) ?? 0
+        self.pausedDurationSeconds = try container.decodeIfPresent(Int.self, forKey: .pausedDurationSeconds) ?? 0
+        self.isPaused = try container.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
+        self.startPage = try container.decodeIfPresent(Int.self, forKey: .startPage)
     }
 }
 
@@ -191,7 +213,7 @@ public final class ReadingTimerService: ObservableObject {
             sessionId: activeState?.sessionId,
             bookId: activeState?.bookId,
             bookTitle: activeState?.bookTitle ?? "Ready to Read",
-            bookAuthor: "",
+            bookAuthor: activeState?.bookAuthor ?? "",
             startedAt: activeState?.startedAt,
             lastResumedAt: activeState?.lastResumedAt,
             lastPausedAt: activeState?.lastPausedAt,
@@ -220,7 +242,7 @@ public final class ReadingTimerService: ObservableObject {
         let now = Date()
         guard now.timeIntervalSince(lastWidgetReloadTimestamp) >= 3.0 else { return }
         lastWidgetReloadTimestamp = now
-        WidgetCenter.shared.reloadTimelines(ofKind: "BookStrideTimerWidget")
+        WidgetCenter.shared.reloadTimelines(ofKind: AppGroupConfig.timerWidgetKind)
         #endif
     }
     
@@ -239,11 +261,31 @@ public final class ReadingTimerService: ObservableObject {
         }
     }
     
-    /// Safely finishes the active session from WidgetKit or Live Activity intent.
-    public func finishSessionFromWidget(now: Date = Date()) {
+    /// Safely finishes the active session from WidgetKit or Live Activity intent and queues it for SwiftData sync.
+    @discardableResult
+    public func finishSessionFromWidget(now: Date = Date()) -> CompletedSessionSnapshot? {
         restoreActiveSession(now: now)
-        _ = finishSession(now: now)
+        guard let snapshot = finishSession(now: now) else {
+            updateWidgetSnapshot()
+            return nil
+        }
+        ExternalSyncQueue.enqueueCompletedSession(
+            PendingSessionCompletion(
+                id: snapshot.id,
+                bookId: snapshot.bookId,
+                bookTitle: snapshot.bookTitle,
+                startedAt: snapshot.startedAt,
+                endedAt: snapshot.endedAt,
+                accumulatedActiveSeconds: snapshot.accumulatedActiveSeconds,
+                pausedDurationSeconds: snapshot.pausedDurationSeconds,
+                startPage: snapshot.startPage,
+                endPage: snapshot.endPage,
+                notes: snapshot.notes
+            ),
+            userDefaults: userDefaults
+        )
         updateWidgetSnapshot()
+        return snapshot
     }
     
     // MARK: - Actions
@@ -253,6 +295,8 @@ public final class ReadingTimerService: ObservableObject {
     public func startSession(
         bookId: UUID?,
         bookTitle: String,
+        bookAuthor: String = "",
+        coverColorHex: String = "forest",
         startPage: Int? = nil,
         now: Date = Date()
     ) -> Bool {
@@ -265,6 +309,8 @@ public final class ReadingTimerService: ObservableObject {
             sessionId: UUID(),
             bookId: bookId,
             bookTitle: bookTitle,
+            bookAuthor: bookAuthor,
+            coverColorHex: coverColorHex,
             startedAt: now,
             lastResumedAt: now,
             lastPausedAt: nil,
@@ -289,6 +335,8 @@ public final class ReadingTimerService: ObservableObject {
             sessionId: state.sessionId,
             bookId: state.bookId,
             bookTitle: state.bookTitle,
+            author: state.bookAuthor,
+            coverColorHex: state.coverColorHex,
             accumulatedSeconds: 0,
             isPaused: false,
             lastResumedAt: now,
@@ -325,11 +373,13 @@ public final class ReadingTimerService: ObservableObject {
         let todayProgress = (todayData != nil) ? (try? JSONDecoder().decode(TodayProgressSnapshot.self, from: todayData!)) : nil
         ReadingLiveActivityManager.shared.updateActivity(
             bookTitle: state.bookTitle,
+            author: state.bookAuthor,
             isPaused: true,
             accumulatedSeconds: state.accumulatedActiveSeconds,
             lastResumedAt: nil,
             todaySeconds: todayProgress?.todaySeconds ?? 0,
-            dailyGoalSeconds: todayProgress?.dailyGoalSeconds ?? 1800
+            dailyGoalSeconds: todayProgress?.dailyGoalSeconds ?? 1800,
+            coverColorHex: state.coverColorHex
         )
         #endif
     }
@@ -359,11 +409,13 @@ public final class ReadingTimerService: ObservableObject {
         let todayProgress = (todayData != nil) ? (try? JSONDecoder().decode(TodayProgressSnapshot.self, from: todayData!)) : nil
         ReadingLiveActivityManager.shared.updateActivity(
             bookTitle: state.bookTitle,
+            author: state.bookAuthor,
             isPaused: false,
             accumulatedSeconds: state.accumulatedActiveSeconds,
             lastResumedAt: now,
             todaySeconds: todayProgress?.todaySeconds ?? 0,
-            dailyGoalSeconds: todayProgress?.dailyGoalSeconds ?? 1800
+            dailyGoalSeconds: todayProgress?.dailyGoalSeconds ?? 1800,
+            coverColorHex: state.coverColorHex
         )
         #endif
     }

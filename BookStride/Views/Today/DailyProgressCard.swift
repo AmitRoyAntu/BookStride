@@ -12,17 +12,25 @@ public struct DailyProgressCard: View {
     public var goalSeconds: Int
     public var sessionCountToday: Int
     public var currentStreakDays: Int
+    public var dailyPagesToday: Int
+    public var dailyPagesGoal: Int?
+    
+    @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     
     public init(
         todaySeconds: Int,
         goalSeconds: Int = 1800,
         sessionCountToday: Int = 0,
-        currentStreakDays: Int = 0
+        currentStreakDays: Int = 0,
+        dailyPagesToday: Int = 0,
+        dailyPagesGoal: Int? = nil
     ) {
         self.todaySeconds = todaySeconds
         self.goalSeconds = max(60, goalSeconds)
         self.sessionCountToday = sessionCountToday
         self.currentStreakDays = currentStreakDays
+        self.dailyPagesToday = max(0, dailyPagesToday)
+        self.dailyPagesGoal = dailyPagesGoal
     }
     
     private var progress: Double {
@@ -63,14 +71,17 @@ public struct DailyProgressCard: View {
             trackColor: BookStrideTheme.warmBeige.opacity(0.35)
         ) {
             VStack(spacing: 4) {
-                Text(Formatters.formatDuration(seconds: todaySeconds, style: .short))
+                Text(Formatters.formatPreferredDuration(seconds: todaySeconds, overrideRawStyle: durationStyleRaw))
                     .font(.system(.title3, design: .serif, weight: .bold))
                     .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .minimumScaleFactor(0.75)
+                    .lineLimit(1)
                 
                 Text("of \(goalSeconds / 60)m goal")
                     .font(.caption2)
                     .foregroundColor(BookStrideTheme.mutedSlate)
             }
+            .padding(.horizontal, 12)
         }
         .frame(width: 140, height: 140)
     }
@@ -131,8 +142,98 @@ public struct DailyProgressCard: View {
                             .foregroundColor(BookStrideTheme.mutedSlate)
                     }
                 }
+                
+                if let pagesTarget = dailyPagesGoal, pagesTarget > 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: dailyPagesToday >= pagesTarget ? "book.closed.fill" : "book.pages")
+                            .font(.callout)
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(dailyPagesToday) / \(pagesTarget)")
+                                .font(.callout.weight(.bold))
+                                .foregroundColor(dailyPagesToday >= pagesTarget ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                            Text("Pages Today")
+                                .font(.caption2)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+public struct YearlyReadingChallengeCard: View {
+    public let progress: YearlyChallengeProgress
+    
+    public init(progress: YearlyChallengeProgress) {
+        self.progress = progress
+    }
+    
+    private var paceLabel: String {
+        if progress.finishedBooksCount >= progress.targetBooks {
+            return "Goal Achieved!"
+        } else if progress.paceDelta > 0 {
+            return "\(progress.paceDelta) \(progress.paceDelta == 1 ? "book" : "books") ahead of pace"
+        } else if progress.paceDelta < 0 {
+            let behind = abs(progress.paceDelta)
+            return "\(behind) \(behind == 1 ? "book" : "books") behind pace"
+        } else {
+            return "Right on pace"
+        }
+    }
+    
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "trophy.fill")
+                        .font(.callout)
+                        .foregroundColor(BookStrideTheme.streakAmber)
+                    Text("\(String(progress.year)) Reading Challenge")
+                        .font(.system(.headline, design: .serif, weight: .bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                }
+                
+                Spacer()
+                
+                Text("\(progress.finishedBooksCount) / \(progress.targetBooks) books")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(BookStrideTheme.forestGreen)
+            }
+            
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(BookStrideTheme.warmBeige.opacity(0.4))
+                        .frame(height: 8)
+                    
+                    Capsule()
+                        .fill(BookStrideTheme.forestGreen)
+                        .frame(
+                            width: progress.finishedBooksCount > 0
+                                ? max(8, geo.size.width * CGFloat(progress.progressFraction))
+                                : 0,
+                            height: 8
+                        )
+                }
+            }
+            .frame(height: 8)
+            
+            HStack {
+                Text(paceLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(progress.paceDelta >= 0 ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                
+                Spacer()
+                
+                Text(Formatters.formatPercentage(progress.progressFraction))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+            }
+        }
+        .padding(18)
+        .BookStrideCardStyle()
     }
 }
 
