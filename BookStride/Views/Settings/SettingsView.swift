@@ -11,7 +11,9 @@ import UniformTypeIdentifiers
 
 public struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var notificationService = NotificationService.shared
+    @ObservedObject private var themeManager = StudioThemeManager.shared
     
     @Query private var goals: [ReadingGoal]
     @Query private var allBooks: [Book]
@@ -272,7 +274,33 @@ public struct SettingsView: View {
     
     @ViewBuilder
     private var displayPreferencesSection: some View {
-        settingsCard(title: "Preferred Time Display") {
+        settingsCard(title: "Studio Appearance & Display") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Studio Palette")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        Text(themeManager.currentTheme.subtitle)
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                    Spacer()
+                }
+                
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 190, maximum: 320), spacing: 10)],
+                    spacing: 10
+                ) {
+                    ForEach(BookStrideStudioTheme.allCases) { theme in
+                        studioThemeSwatchButton(for: theme)
+                    }
+                }
+            }
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
             HStack {
                 Text("Time Format")
                     .font(.subheadline.weight(.medium))
@@ -287,6 +315,75 @@ public struct SettingsView: View {
                 .pickerStyle(.menu)
             }
         }
+    }
+    
+    private func studioThemeSwatchButton(for theme: BookStrideStudioTheme) -> some View {
+        let isSelected = (themeManager.currentTheme == theme)
+        let swatch = BookStrideTheme.swatchColors(for: theme, colorScheme: colorScheme)
+        
+        return Button {
+            withAnimation(BookStrideMotion.snappy) {
+                themeManager.select(theme)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                // Miniature studio palette preview tile
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(swatch.canvas)
+                        .frame(width: 44, height: 34)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(swatch.card)
+                                .padding(4)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+                        )
+                    
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(swatch.accent)
+                            .frame(width: 9, height: 9)
+                        Circle()
+                            .fill(swatch.highlight)
+                            .frame(width: 9, height: 9)
+                    }
+                    .padding(5)
+                }
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.displayName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .lineLimit(1)
+                    
+                    Text(isSelected ? "Active" : "Tap to apply")
+                        .font(.caption2)
+                        .foregroundColor(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                }
+                
+                Spacer(minLength: 4)
+                
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.subheadline)
+                    .foregroundColor(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight)
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? BookStrideTheme.forestGreen.opacity(0.09) : BookStrideTheme.insetSurface.opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight, lineWidth: isSelected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.975))
+        .bookStrideInteractiveHover(lift: -2, scale: 1.005, highlightColor: swatch.accent)
+        .accessibilityLabel("\(theme.displayName) theme")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
     
     @ViewBuilder

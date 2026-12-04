@@ -13,19 +13,22 @@ public struct MetricCard: View {
     public var subtitle: String?
     public var iconName: String
     public var accentColor: Color
+    public var surfaceTier: BookStrideSurfaceTier
     
     public init(
         title: String,
         value: String,
         subtitle: String? = nil,
         iconName: String,
-        accentColor: Color = BookStrideTheme.forestGreen
+        accentColor: Color = BookStrideTheme.forestGreen,
+        surfaceTier: BookStrideSurfaceTier = .standard
     ) {
         self.title = title
         self.value = value
         self.subtitle = subtitle
         self.iconName = iconName
         self.accentColor = accentColor
+        self.surfaceTier = surfaceTier
     }
     
     public init(
@@ -34,7 +37,14 @@ public struct MetricCard: View {
         iconName: String,
         accentColor: Color = BookStrideTheme.forestGreen
     ) {
-        self.init(title: title, value: value, subtitle: nil, iconName: iconName, accentColor: accentColor)
+        self.init(
+            title: title,
+            value: value,
+            subtitle: nil,
+            iconName: iconName,
+            accentColor: accentColor,
+            surfaceTier: .standard
+        )
     }
     
     public init(
@@ -42,21 +52,35 @@ public struct MetricCard: View {
         value: String,
         subtitle: String? = nil
     ) {
-        self.init(title: title, value: value, subtitle: subtitle, iconName: "chart.bar.fill", accentColor: BookStrideTheme.forestGreen)
+        self.init(
+            title: title,
+            value: value,
+            subtitle: subtitle,
+            iconName: "chart.bar.fill",
+            accentColor: BookStrideTheme.forestGreen,
+            surfaceTier: .standard
+        )
     }
     
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .center, spacing: 8) {
                 Text(title)
                     .font(.caption)
                     .fontWeight(.semibold)
                     .textCase(.uppercase)
                     .foregroundColor(BookStrideTheme.mutedSlate)
+                
                 Spacer()
+                
                 Image(systemName: iconName)
-                    .font(.body)
+                    .font(.footnote.weight(.semibold))
                     .foregroundColor(accentColor)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(accentColor.opacity(0.12))
+                    )
             }
             
             Text(value)
@@ -64,6 +88,7 @@ public struct MetricCard: View {
                 .foregroundColor(BookStrideTheme.deepCharcoal)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+                .bookStrideNumericTransition(value: value)
             
             if let sub = subtitle {
                 Text(sub)
@@ -74,7 +99,6 @@ public struct MetricCard: View {
         }
         .padding(LayoutConstants.cardInnerPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .BookStrideCardStyle(cornerRadius: LayoutConstants.cardCornerRadius)
+        .BookStrideSurface(surfaceTier, cornerRadius: LayoutConstants.cardCornerRadius)
     }
 }
-

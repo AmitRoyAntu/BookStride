@@ -6,6 +6,7 @@ mkdir -p /tmp/clang-cache
 
 swiftc -module-cache-path /tmp/clang-cache \
   BookStride/Models/ModelEnums.swift \
+  BookStride/Utilities/StudioTheme.swift \
   BookStride/Utilities/DateUtilities.swift \
   BookStride/Utilities/Formatters.swift \
   BookStride/Models/SchemaExport.swift \
@@ -39,6 +40,7 @@ swiftc -module-cache-path /tmp/clang-cache \
   BookStrideTests/QuoteScannerTests.swift \
   BookStrideTests/QuoteCardTests.swift \
   BookStrideTests/DeskAndStorageEnhancementsTests.swift \
+  BookStrideTests/StudioThemeTests.swift \
   BookStrideTests/TestRunner.swift \
   -o /tmp/BookStride_runner
 

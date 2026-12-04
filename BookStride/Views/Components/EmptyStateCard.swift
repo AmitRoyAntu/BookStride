@@ -30,10 +30,20 @@ public struct EmptyStateCard: View {
     
     public var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: iconName)
-                .font(.system(size: 44, weight: .light))
-                .foregroundColor(BookStrideTheme.forestGreen.opacity(0.85))
-                .padding(.bottom, 4)
+            ZStack {
+                Circle()
+                    .fill(BookStrideTheme.forestGreen.opacity(0.08))
+                    .frame(width: 78, height: 78)
+                
+                Circle()
+                    .stroke(BookStrideTheme.forestGreen.opacity(0.18), lineWidth: 1)
+                    .frame(width: 62, height: 62)
+                
+                Image(systemName: iconName)
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundColor(BookStrideTheme.forestGreen)
+            }
+            .padding(.bottom, 2)
             
             Text(title)
                 .font(.system(.title3, design: .serif, weight: .semibold))
@@ -44,6 +54,7 @@ public struct EmptyStateCard: View {
                 .font(.subheadline)
                 .foregroundColor(BookStrideTheme.mutedSlate)
                 .multilineTextAlignment(.center)
+                .lineSpacing(3)
                 .frame(maxWidth: 380)
             
             if let bTitle = buttonTitle, let act = action {
@@ -52,19 +63,20 @@ public struct EmptyStateCard: View {
                         Image(systemName: "plus.circle.fill")
                         Text(bTitle)
                     }
-                    .font(.callout.weight(.medium))
+                    .font(.callout.weight(.semibold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 11)
                     .background(BookStrideTheme.forestGreen)
-                    .cornerRadius(20)
+                    .clipShape(Capsule())
+                    .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 8, x: 0, y: 3)
                 }
-                .padding(.top, 8)
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+                .padding(.top, 6)
             }
         }
         .padding(32)
         .frame(maxWidth: .infinity)
-        .BookStrideCardStyle()
+        .BookStrideSurface(.hero, cornerRadius: LayoutConstants.cardCornerRadius)
     }
 }
-

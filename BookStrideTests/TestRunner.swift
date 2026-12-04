@@ -30,6 +30,7 @@ struct TestRunner {
         QuoteScannerTests.runAll()
         QuoteCardTests.runAllTests()
         DeskAndStorageEnhancementsTests.runAllTests()
+        StudioThemeTests.runAllTests()
         
         let elapsed = Date().timeIntervalSince(startTime)
         let formattedTime = String(format: "%.3f", elapsed)

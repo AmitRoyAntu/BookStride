@@ -102,6 +102,11 @@
 		A1000114 /* QuickPageStepperControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000100 /* QuickPageStepperControl.swift */; };
 		A1000115 /* UpNextQueueSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000101 /* UpNextQueueSheet.swift */; };
 		A1000116 /* CoverImageOptimizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000098 /* CoverImageOptimizer.swift */; };
+		A1000117 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000102 /* StudioTheme.swift */; };
+		A1000118 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000102 /* StudioTheme.swift */; };
+		A1000119 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000102 /* StudioTheme.swift */; };
+		A1000120 /* MotionPrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000103 /* MotionPrimitives.swift */; };
+		A1000121 /* AnimatedSegmentedPillBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000104 /* AnimatedSegmentedPillBar.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -221,6 +226,9 @@
 		B1000099 /* DeskPodiumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeskPodiumView.swift; sourceTree = "<group>"; };
 		B1000100 /* QuickPageStepperControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPageStepperControl.swift; sourceTree = "<group>"; };
 		B1000101 /* UpNextQueueSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpNextQueueSheet.swift; sourceTree = "<group>"; };
+		B1000102 /* StudioTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioTheme.swift; sourceTree = "<group>"; };
+		B1000103 /* MotionPrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionPrimitives.swift; sourceTree = "<group>"; };
+		B1000104 /* AnimatedSegmentedPillBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedSegmentedPillBar.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -335,6 +343,8 @@
 			isa = PBXGroup;
 			children = (
 				B1000015 /* ColorTheme.swift */,
+				B1000102 /* StudioTheme.swift */,
+				B1000103 /* MotionPrimitives.swift */,
 				B1000016 /* DateUtilities.swift */,
 				B1000017 /* Formatters.swift */,
 				B1000018 /* LayoutConstants.swift */,
@@ -470,6 +480,7 @@
 				B1000046 /* SectionHeaderView.swift */,
 				B1000047 /* BookPickerSheet.swift */,
 				B1000100 /* QuickPageStepperControl.swift */,
+				B1000104 /* AnimatedSegmentedPillBar.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -700,6 +711,9 @@
 				A1000113 /* DeskPodiumView.swift in Sources */,
 				A1000114 /* QuickPageStepperControl.swift in Sources */,
 				A1000115 /* UpNextQueueSheet.swift in Sources */,
+				A1000117 /* StudioTheme.swift in Sources */,
+				A1000120 /* MotionPrimitives.swift in Sources */,
+				A1000121 /* AnimatedSegmentedPillBar.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -713,6 +727,7 @@
 				A1000073 /* WidgetSharedModels.swift in Sources */,
 				A1000074 /* ReadingTimerService.swift in Sources */,
 				A1000075 /* ColorTheme.swift in Sources */,
+				A1000118 /* StudioTheme.swift in Sources */,
 				A1000076 /* Formatters.swift in Sources */,
 				A1000077 /* DateUtilities.swift in Sources */,
 				A1000092 /* ReadingActivityAttributes.swift in Sources */,
@@ -728,6 +743,7 @@
 				A1000100 /* ShareViewController.swift in Sources */,
 				A1000101 /* IncomingShareQueue.swift in Sources */,
 				A1000102 /* ColorTheme.swift in Sources */,
+				A1000119 /* StudioTheme.swift in Sources */,
 				A1000111 /* WidgetSharedModels.swift in Sources */,
 				A1000116 /* CoverImageOptimizer.swift in Sources */,
 			);

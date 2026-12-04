@@ -44,6 +44,7 @@ public struct AppNavigationSplitView: View {
     #endif
     @AppStorage("BookStride_isSidebarCollapsed") private var isSidebarCollapsed: Bool = false
     @ObservedObject private var timerService = ReadingTimerService.shared
+    @ObservedObject private var themeManager = StudioThemeManager.shared
     
     @State private var selectedSection: NavigationSection = .today
     @State private var hoveredSection: NavigationSection? = nil
@@ -70,6 +71,8 @@ public struct AppNavigationSplitView: View {
             }
         }
         .tint(BookStrideTheme.forestGreen)
+        .environment(\.bookStrideStudioTheme, themeManager.currentTheme)
+        .animation(.easeInOut(duration: 0.25), value: themeManager.currentTheme)
         .onChange(of: timerService.shouldOpenTimerModal) { _, shouldOpen in
             if shouldOpen {
                 selectedSection = .today
@@ -265,6 +268,7 @@ public struct AppNavigationSplitView: View {
                 NavigationStack {
                     detailContent(for: section)
                 }
+                .id(section == .settings ? section.rawValue : "\(section.rawValue)-\(themeManager.currentTheme.rawValue)")
                 .tabItem {
                     Label(section.rawValue, systemImage: section.iconName)
                 }
