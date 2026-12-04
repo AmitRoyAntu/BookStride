@@ -54,9 +54,8 @@ public struct SettingsView: View {
     @State private var importSuccessMessage: String?
     @State private var showingAlert: Bool = false
     
-    // Demo data
+    // Data Reset Confirmation
     @State private var showingClearConfirmation: Bool = false
-    @State private var showingSampleDataPopulatedNotice: Bool = false
     
     public init() {}
     
@@ -87,7 +86,6 @@ public struct SettingsView: View {
                 howStreaksWorkSection
                 notificationsSection
                 dataManagementSection
-                demoDataSection
                 aboutAppSection
             }
             .frame(maxWidth: 680)
@@ -277,6 +275,36 @@ public struct SettingsView: View {
     @ViewBuilder
     private var displayPreferencesSection: some View {
         settingsCard(title: "Studio Appearance & Display") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Appearance")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        Text("Switch between Light, Dark, or follow System settings")
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                    Spacer()
+                }
+                
+                AnimatedSegmentedPillBar(
+                    items: BookStrideAppearanceMode.allCases,
+                    selection: Binding(
+                        get: { themeManager.appearanceMode },
+                        set: { newMode in
+                            themeManager.setAppearance(newMode)
+                        }
+                    ),
+                    title: { $0.displayName },
+                    iconName: { $0.iconName },
+                    compact: true
+                )
+            }
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -581,6 +609,32 @@ public struct SettingsView: View {
                 .overlay(BookStrideTheme.borderLight)
             
             storageOptimizerRow
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
+            Button(role: .destructive) {
+                showingClearConfirmation = true
+            } label: {
+                HStack {
+                    Image(systemName: "trash")
+                        .frame(width: 20)
+                    Text("Clear All Data")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                }
+                .foregroundColor(.red)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .alert("Clear All App Data?", isPresented: $showingClearConfirmation) {
+            Button("Erase Everything", role: .destructive) {
+                clearAllLibraryData()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will permanently delete all books, reading sessions, and journal entries. This cannot be undone.")
         }
         .confirmationDialog("Restore Latest Auto-Backup?", isPresented: $showingRestoreAutoBackupConfirmation, titleVisibility: .visible) {
             Button("Restore Latest Backup") {
@@ -611,61 +665,6 @@ public struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Export books, reading sessions, and journal entries as RFC 4180 CSV spreadsheets.")
-        }
-    }
-    
-    @ViewBuilder
-    private var demoDataSection: some View {
-        settingsCard(title: "Evaluation & Demo Data") {
-            Button {
-                SampleDataService.populateSampleData(in: modelContext)
-                IncomingShareProcessor.refreshBookCache(in: modelContext)
-                IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
-                showingSampleDataPopulatedNotice = true
-            } label: {
-                HStack {
-                    Image(systemName: "wand.and.stars")
-                        .foregroundColor(BookStrideTheme.forestGreen)
-                        .frame(width: 20)
-                    Text("Populate Realistic Sample Data")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(BookStrideTheme.forestGreen)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .alert("Sample Data Added", isPresented: $showingSampleDataPopulatedNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Sample books, reading sessions spanning streaks, and journal notes have been loaded.")
-            }
-            
-            Divider()
-                .overlay(BookStrideTheme.borderLight)
-            
-            Button(role: .destructive) {
-                showingClearConfirmation = true
-            } label: {
-                HStack {
-                    Image(systemName: "trash")
-                        .frame(width: 20)
-                    Text("Clear All Data")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                }
-                .foregroundColor(.red)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .alert("Clear All App Data?", isPresented: $showingClearConfirmation) {
-                Button("Erase Everything", role: .destructive) {
-                    clearAllLibraryData()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This will permanently delete all books, reading sessions, and journal entries. This cannot be undone.")
-            }
         }
     }
     
@@ -1169,7 +1168,10 @@ public struct SettingsView: View {
             importErrorMessage = nil
             showingAlert = true
         } catch {
-            SampleDataService.clearAllData(in: modelContext)
+            try? modelContext.delete(model: ReadingSession.self)
+            try? modelContext.delete(model: JournalEntry.self)
+            try? modelContext.delete(model: Book.self)
+            try? modelContext.save()
             ReadingTimerService.shared.updateWidgetSnapshot()
             importErrorMessage = "Failed to clear data: \(error.localizedDescription)"
             showingAlert = true

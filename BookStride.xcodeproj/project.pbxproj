@@ -19,7 +19,6 @@
 		A1000010 /* StreakCalculationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000010 /* StreakCalculationService.swift */; };
 		A1000011 /* DataExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000011 /* DataExportService.swift */; };
 		A1000012 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000012 /* NotificationService.swift */; };
-		A1000013 /* SampleDataService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000013 /* SampleDataService.swift */; };
 		A1000014 /* AppleBooksService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000014 /* AppleBooksService.swift */; };
 		A1000015 /* ColorTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000015 /* ColorTheme.swift */; };
 		A1000016 /* DateUtilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000016 /* DateUtilities.swift */; };
@@ -156,7 +155,6 @@
 		B1000010 /* StreakCalculationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreakCalculationService.swift; sourceTree = "<group>"; };
 		B1000011 /* DataExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataExportService.swift; sourceTree = "<group>"; };
 		B1000012 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
-		B1000013 /* SampleDataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleDataService.swift; sourceTree = "<group>"; };
 		B1000014 /* AppleBooksService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleBooksService.swift; sourceTree = "<group>"; };
 		B1000015 /* ColorTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorTheme.swift; sourceTree = "<group>"; };
 		B1000016 /* DateUtilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DateUtilities.swift; sourceTree = "<group>"; };
@@ -325,7 +323,6 @@
 				B1000010 /* StreakCalculationService.swift */,
 				B1000011 /* DataExportService.swift */,
 				B1000012 /* NotificationService.swift */,
-				B1000013 /* SampleDataService.swift */,
 				B1000014 /* AppleBooksService.swift */,
 				B1000052 /* ReadingForecastService.swift */,
 				B1000053 /* WidgetSharedModels.swift */,
@@ -653,7 +650,6 @@
 				A1000010 /* StreakCalculationService.swift in Sources */,
 				A1000011 /* DataExportService.swift in Sources */,
 				A1000012 /* NotificationService.swift in Sources */,
-				A1000013 /* SampleDataService.swift in Sources */,
 				A1000014 /* AppleBooksService.swift in Sources */,
 				A1000015 /* ColorTheme.swift in Sources */,
 				A1000016 /* DateUtilities.swift in Sources */,

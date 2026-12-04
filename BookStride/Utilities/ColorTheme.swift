@@ -12,7 +12,15 @@ import SwiftUI
 import UIKit
 
 private func dynamicAdaptiveColor(pair: AdaptiveStudioColorPair) -> Color {
-    Color(uiColor: UIColor { trait in
+    let mode = StudioThemeManager.shared.appearanceMode
+    if mode == .light {
+        let c = pair.light
+        return Color(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, opacity: c.alpha)
+    } else if mode == .dark {
+        let c = pair.dark
+        return Color(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, opacity: c.alpha)
+    }
+    return Color(uiColor: UIColor { trait in
         let c = trait.userInterfaceStyle == .dark ? pair.dark : pair.light
         return UIColor(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, alpha: c.alpha)
     })
@@ -21,17 +29,35 @@ private func dynamicAdaptiveColor(pair: AdaptiveStudioColorPair) -> Color {
 import AppKit
 
 private func dynamicAdaptiveColor(pair: AdaptiveStudioColorPair) -> Color {
-    Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+    let mode = StudioThemeManager.shared.appearanceMode
+    if mode == .light {
+        let c = pair.light
+        return Color(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, opacity: c.alpha)
+    } else if mode == .dark {
+        let c = pair.dark
+        return Color(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, opacity: c.alpha)
+    }
+    return Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
         let c = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? pair.dark : pair.light
         return NSColor(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, alpha: c.alpha)
     }))
 }
 #else
 private func dynamicAdaptiveColor(pair: AdaptiveStudioColorPair) -> Color {
-    let c = pair.light
+    let c = StudioThemeManager.shared.appearanceMode == .dark ? pair.dark : pair.light
     return Color(red: c.red / 255, green: c.green / 255, blue: c.blue / 255, opacity: c.alpha)
 }
 #endif
+
+public extension BookStrideAppearanceMode {
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
 
 public final class StudioThemeManager: ObservableObject {
     public static let shared = StudioThemeManager()
@@ -43,13 +69,31 @@ public final class StudioThemeManager: ObservableObject {
         }
     }
     
+    @Published public var appearanceMode: BookStrideAppearanceMode {
+        didSet {
+            guard appearanceMode != oldValue else { return }
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: BookStrideAppearanceMode.storageKey)
+        }
+    }
+    
     private init() {
         let saved = UserDefaults.standard.string(forKey: BookStrideStudioTheme.storageKey)
         self.currentTheme = BookStrideStudioTheme.resolve(from: saved)
+        
+        let savedAppearance = UserDefaults.standard.string(forKey: BookStrideAppearanceMode.storageKey)
+        self.appearanceMode = BookStrideAppearanceMode.resolve(from: savedAppearance)
     }
     
     public func select(_ theme: BookStrideStudioTheme) {
         currentTheme = theme
+    }
+    
+    public func setAppearance(_ mode: BookStrideAppearanceMode) {
+        appearanceMode = mode
+    }
+    
+    public func toggleDarkMode(currentlyDark: Bool) {
+        appearanceMode = currentlyDark ? .light : .dark
     }
 }
 

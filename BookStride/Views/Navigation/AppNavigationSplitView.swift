@@ -39,6 +39,7 @@ public enum NavigationSection: String, CaseIterable, Identifiable {
 }
 
 public struct AppNavigationSplitView: View {
+    @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -71,8 +72,10 @@ public struct AppNavigationSplitView: View {
             }
         }
         .tint(BookStrideTheme.forestGreen)
+        .preferredColorScheme(themeManager.appearanceMode.colorScheme)
         .environment(\.bookStrideStudioTheme, themeManager.currentTheme)
         .animation(.easeInOut(duration: 0.25), value: themeManager.currentTheme)
+        .animation(.easeInOut(duration: 0.25), value: themeManager.appearanceMode)
         .onChange(of: timerService.shouldOpenTimerModal) { _, shouldOpen in
             if shouldOpen {
                 selectedSection = .today
@@ -123,6 +126,15 @@ public struct AppNavigationSplitView: View {
             .padding(.horizontal, isSidebarCollapsed ? 10 : 12)
             
             Spacer()
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+                .padding(.horizontal, isSidebarCollapsed ? 12 : 16)
+                .padding(.bottom, 10)
+            
+            darkModeToggleButton
+                .padding(.horizontal, isSidebarCollapsed ? 10 : 12)
+                .padding(.bottom, 16)
         }
         .frame(width: isSidebarCollapsed ? collapsedWidth : expandedWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -260,6 +272,54 @@ public struct AppNavigationSplitView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
     
+    private var darkModeToggleButton: some View {
+        let isCurrentlyDark = (colorScheme == .dark)
+        
+        return Button {
+            withAnimation(BookStrideMotion.snappy) {
+                themeManager.toggleDarkMode(currentlyDark: isCurrentlyDark)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isCurrentlyDark ? "sun.max.fill" : "moon.stars.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(isCurrentlyDark ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                    .frame(width: 24, height: 24)
+                
+                if !isSidebarCollapsed {
+                    Text(isCurrentlyDark ? "Light Mode" : "Dark Mode")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .lineLimit(1)
+                    
+                    Spacer(minLength: 4)
+                    
+                    Text(themeManager.appearanceMode == .system ? "Auto" : (isCurrentlyDark ? "Dark" : "Light"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .BookStrideSurface(.inset, cornerRadius: 8)
+                }
+            }
+            .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+            .frame(width: isSidebarCollapsed ? 48 : nil, height: 42)
+            .frame(maxWidth: isSidebarCollapsed ? 48 : .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(BookStrideTheme.insetSurface.opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(BookStrideTheme.borderLight.opacity(0.6), lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(TactileCardButtonStyle())
+        .bookStrideInteractiveHover(lift: -1)
+        .help(isCurrentlyDark ? "Switch to Light Mode" : "Switch to Dark Mode")
+        .accessibilityLabel(isCurrentlyDark ? "Switch to Light Mode" : "Switch to Dark Mode")
+    }
+    
     // MARK: - Compact Width Fallback (iPhone / Narrow Slide Over)
     
     private var compactTabView: some View {
@@ -268,7 +328,7 @@ public struct AppNavigationSplitView: View {
                 NavigationStack {
                     detailContent(for: section)
                 }
-                .id(section == .settings ? section.rawValue : "\(section.rawValue)-\(themeManager.currentTheme.rawValue)")
+                .id(section == .settings ? section.rawValue : "\(section.rawValue)-\(themeManager.currentTheme.rawValue)-\(themeManager.appearanceMode.rawValue)")
                 .tabItem {
                     Label(section.rawValue, systemImage: section.iconName)
                 }

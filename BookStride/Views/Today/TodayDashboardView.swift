@@ -933,12 +933,10 @@ public struct TodayDashboardView: View {
                 HStack(spacing: 10) {
                     quickStartAddButton
                     quickStartImportButton
-                    quickStartSampleButton
                 }
                 VStack(spacing: 8) {
                     quickStartAddButton
                     quickStartImportButton
-                    quickStartSampleButton
                 }
             }
         }
@@ -975,24 +973,6 @@ public struct TodayDashboardView: View {
                 .background(BookStrideTheme.warmIvory)
                 .cornerRadius(10)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(BookStrideTheme.borderLight, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-    }
-    
-    private var quickStartSampleButton: some View {
-        Button {
-            SampleDataService.populateSampleData(in: modelContext)
-            IncomingShareProcessor.refreshBookCache(in: modelContext)
-            syncTodayProgress()
-        } label: {
-            Label("Load Sample Library", systemImage: "wand.and.stars")
-                .font(.caption.weight(.medium))
-                .foregroundColor(BookStrideTheme.forestGreen)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .padding(.horizontal, 12)
-                .background(BookStrideTheme.forestGreen.opacity(0.08))
-                .cornerRadius(10)
         }
         .buttonStyle(.plain)
     }

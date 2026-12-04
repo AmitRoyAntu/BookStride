@@ -47,6 +47,39 @@ public struct StudioPaletteTokens: Equatable, Sendable {
     public let highlightAmber: AdaptiveStudioColorPair
 }
 
+public enum BookStrideAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+    
+    public static let storageKey = "BookStride_appearanceMode"
+    
+    public var id: String { rawValue }
+    
+    public var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+    
+    public var iconName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
+        }
+    }
+    
+    public static func resolve(from rawValue: String?) -> BookStrideAppearanceMode {
+        guard let rawValue, let mode = BookStrideAppearanceMode(rawValue: rawValue) else {
+            return .system
+        }
+        return mode
+    }
+}
+
 public enum BookStrideStudioTheme: String, CaseIterable, Identifiable, Codable, Sendable {
     case warmForest = "warmForest"
     case sepiaTerracotta = "sepiaTerracotta"

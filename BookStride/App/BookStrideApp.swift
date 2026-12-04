@@ -7,10 +7,14 @@
 
 import SwiftUI
 import SwiftData
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct BookStrideApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var themeManager = StudioThemeManager.shared
     
     let container: ModelContainer
     
@@ -34,8 +38,15 @@ struct BookStrideApp: App {
         WindowGroup {
             AppNavigationSplitView()
                 .BookStrideBackground()
+                .preferredColorScheme(themeManager.appearanceMode.colorScheme)
                 #if os(macOS)
                 .frame(minWidth: 960, minHeight: 640)
+                .onAppear {
+                    applyMacOSAppearance(themeManager.appearanceMode)
+                }
+                .onChange(of: themeManager.appearanceMode) { _, newMode in
+                    applyMacOSAppearance(newMode)
+                }
                 #endif
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
@@ -126,6 +137,20 @@ struct BookStrideApp: App {
     private func performAutoBackup() {
         SwiftDataBackupCoordinator.performAutoBackup(in: container.mainContext)
     }
+    
+    #if os(macOS)
+    @MainActor
+    private func applyMacOSAppearance(_ mode: BookStrideAppearanceMode) {
+        switch mode {
+        case .system:
+            NSApplication.shared.appearance = nil
+        case .light:
+            NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+    #endif
     
     private static func ensureDocumentsDirectoryInitialized() {
         let fileManager = FileManager.default

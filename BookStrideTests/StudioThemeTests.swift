@@ -12,6 +12,7 @@ public enum StudioThemeTests {
         print("▶ Running StudioThemeTests...")
         testDefaultResolutionAndFallbacks()
         testAllThemesHaveDistinctValidRGBTokens()
+        testAppearanceModeResolution()
         print("✅ StudioThemeTests passed successfully.\n")
     }
     
@@ -54,6 +55,18 @@ public enum StudioThemeTests {
             let signature = "\(tokens.accentPrimary.light.red),\(tokens.accentPrimary.light.green),\(tokens.accentPrimary.light.blue)"
             assert(!accentPairs.contains(signature), "Studio themes should have distinct primary accents")
             accentPairs.append(signature)
+        }
+    }
+    
+    private static func testAppearanceModeResolution() {
+        assert(BookStrideAppearanceMode.resolve(from: nil) == .system, "Nil rawValue should default to .system")
+        assert(BookStrideAppearanceMode.resolve(from: "invalid") == .system, "Invalid rawValue should fall back to .system")
+        assert(BookStrideAppearanceMode.resolve(from: "dark") == .dark, "Dark rawValue should resolve to .dark")
+        assert(BookStrideAppearanceMode.resolve(from: "light") == .light, "Light rawValue should resolve to .light")
+        for mode in BookStrideAppearanceMode.allCases {
+            assert(BookStrideAppearanceMode.resolve(from: mode.rawValue) == mode)
+            assert(!mode.displayName.isEmpty)
+            assert(!mode.iconName.isEmpty)
         }
     }
 }
