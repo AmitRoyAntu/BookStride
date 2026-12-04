@@ -71,12 +71,12 @@ public struct DailyProgressCard: View {
     
     private var appleReadingDial: some View {
         let clampedProgress = CGFloat(min(max(progress, 0.0), 1.0))
-        let copperHighlight = Color(red: 196/255, green: 130/255, blue: 58/255)
+        let amberHighlight = BookStrideTheme.streakAmber
         let dialGradient = AngularGradient(
             gradient: Gradient(stops: [
                 .init(color: BookStrideTheme.forestGreen, location: 0.0),
                 .init(color: BookStrideTheme.forestGreenLight, location: 0.55),
-                .init(color: copperHighlight, location: 0.92),
+                .init(color: amberHighlight, location: 0.92),
                 .init(color: BookStrideTheme.forestGreen, location: 1.0)
             ]),
             center: .center,
@@ -87,14 +87,14 @@ public struct DailyProgressCard: View {
         return ZStack {
             // Subtle tactile dial disc
             Circle()
-                .fill(BookStrideTheme.warmIvory.opacity(0.65))
+                .fill(BookStrideTheme.insetSurface.opacity(0.75))
                 .padding(14)
             
             // Recessed dial track
             Circle()
                 .stroke(BookStrideTheme.warmBeige.opacity(0.32), style: StrokeStyle(lineWidth: 15, lineCap: .round))
             
-            // Dual-tone forest green + copper progress arc
+            // Dual-tone accent + highlight progress arc
             Circle()
                 .trim(from: 0.0, to: clampedProgress)
                 .stroke(
@@ -102,8 +102,8 @@ public struct DailyProgressCard: View {
                     style: StrokeStyle(lineWidth: 15, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: copperHighlight.opacity(isGoalMet ? 0.35 : 0.16), radius: 6, x: 0, y: 2)
-                .animation(.spring(response: 0.65, dampingFraction: 0.82), value: progress)
+                .shadow(color: amberHighlight.opacity(isGoalMet ? 0.35 : 0.16), radius: 6, x: 0, y: 2)
+                .animation(BookStrideMotion.gentle, value: progress)
             
             VStack(spacing: 3) {
                 Text(Formatters.formatPreferredDuration(seconds: todaySeconds, overrideRawStyle: durationStyleRaw))
@@ -111,6 +111,7 @@ public struct DailyProgressCard: View {
                     .foregroundColor(BookStrideTheme.deepCharcoal)
                     .minimumScaleFactor(0.75)
                     .lineLimit(1)
+                    .bookStrideNumericTransition(value: todaySeconds)
                 
                 Text("of \(goalSeconds / 60)m goal")
                     .font(.caption2)
@@ -152,6 +153,7 @@ public struct DailyProgressCard: View {
                     Text("\(remainingMinutes) min remaining")
                         .font(.headline.weight(.semibold))
                         .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .bookStrideNumericTransition(value: remainingMinutes)
                     Text("Keep your reading momentum going.")
                         .font(.subheadline)
                         .foregroundColor(BookStrideTheme.mutedSlate)
@@ -160,53 +162,66 @@ public struct DailyProgressCard: View {
             
             Divider()
             
-            // Stat Pills (Streak, Freeze Shield, Sessions, Pages)
-            HStack(spacing: 20) {
-                HStack(spacing: 8) {
-                    Image(systemName: "flame.fill")
-                        .font(.callout)
-                        .foregroundColor(BookStrideTheme.streakAmber)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(currentStreakDays) \(currentStreakDays == 1 ? "day" : "days")")
-                            .font(.callout.weight(.bold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                        Text(freezesAvailable > 0 ? "Streak • \(freezesAvailable) freeze" : "Streak")
-                            .font(.caption2)
-                            .foregroundColor(BookStrideTheme.mutedSlate)
-                    }
-                }
+            // Compact inset stat strip (Streak, Freeze Shield, Sessions, Pages)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 118, maximum: 220), spacing: 8)],
+                alignment: .leading,
+                spacing: 8
+            ) {
+                statChip(
+                    icon: "flame.fill",
+                    iconColor: BookStrideTheme.streakAmber,
+                    value: "\(currentStreakDays) \(currentStreakDays == 1 ? "day" : "days")",
+                    label: freezesAvailable > 0 ? "Streak • \(freezesAvailable) freeze" : "Streak"
+                )
                 
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.callout)
-                        .foregroundColor(BookStrideTheme.forestGreen)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(sessionCountToday) \(sessionCountToday == 1 ? "session" : "sessions")")
-                            .font(.callout.weight(.bold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                        Text("Today")
-                            .font(.caption2)
-                            .foregroundColor(BookStrideTheme.mutedSlate)
-                    }
-                }
+                statChip(
+                    icon: "clock.arrow.circlepath",
+                    iconColor: BookStrideTheme.forestGreen,
+                    value: "\(sessionCountToday) \(sessionCountToday == 1 ? "session" : "sessions")",
+                    label: "Today"
+                )
                 
                 if let pagesTarget = dailyPagesGoal, pagesTarget > 0 {
-                    HStack(spacing: 8) {
-                        Image(systemName: dailyPagesToday >= pagesTarget ? "book.closed.fill" : "book.pages")
-                            .font(.callout)
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(dailyPagesToday) / \(pagesTarget)")
-                                .font(.callout.weight(.bold))
-                                .foregroundColor(dailyPagesToday >= pagesTarget ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
-                            Text("Pages Today")
-                                .font(.caption2)
-                                .foregroundColor(BookStrideTheme.mutedSlate)
-                        }
-                    }
+                    statChip(
+                        icon: dailyPagesToday >= pagesTarget ? "book.closed.fill" : "book.pages",
+                        iconColor: BookStrideTheme.forestGreen,
+                        value: "\(dailyPagesToday) / \(pagesTarget)",
+                        label: "Pages",
+                        highlightValue: dailyPagesToday >= pagesTarget
+                    )
                 }
             }
         }
+    }
+    
+    private func statChip(
+        icon: String,
+        iconColor: Color,
+        value: String,
+        label: String,
+        highlightValue: Bool = false
+    ) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(iconColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(value)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(highlightValue ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                    .lineLimit(1)
+                    .bookStrideNumericTransition(value: value)
+                Text(label)
+                    .font(.caption2)
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .BookStrideSurface(.inset, cornerRadius: 10)
     }
 }
 
@@ -263,6 +278,7 @@ public struct YearlyReadingChallengeCard: View {
                                 : 0,
                             height: 8
                         )
+                        .animation(BookStrideMotion.gentle, value: progress.progressFraction)
                 }
             }
             .frame(height: 8)

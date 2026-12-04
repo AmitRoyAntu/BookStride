@@ -30,6 +30,8 @@ public struct TodayDashboardView: View {
     @State private var importedMetadataToReview: ExtractedBookMetadata?
     @State private var importErrorMessage: String?
     @State private var showingImportErrorAlert: Bool = false
+    @State private var milestoneBanner: (title: String, subtitle: String, icon: String)? = nil
+    @State private var didCelebrateDailyGoalToday: Bool = false
     
     // Motivational quotes rotation
     private let motivationalQuotes = [
@@ -140,7 +142,7 @@ public struct TodayDashboardView: View {
         allBooks.filter { $0.status == .currentlyReading }
     }
     
-    private var upNextBook: Book? {
+    private var wantToReadQueueBooks: [Book] {
         allBooks
             .filter { $0.status == .wantToRead }
             .sorted {
@@ -149,7 +151,24 @@ public struct TodayDashboardView: View {
                 if q1 != q2 { return q1 < q2 }
                 return $0.createdAt < $1.createdAt
             }
-            .first
+    }
+    
+    private var upNextBook: Book? {
+        wantToReadQueueBooks.first
+    }
+    
+    private var timeOfDayGreeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 5..<12: return "Good Morning"
+        case 12..<17: return "Good Afternoon"
+        case 17..<22: return "Good Evening"
+        default: return "Quiet Late Reading"
+        }
+    }
+    
+    private var todayFormattedDate: String {
+        Date().formatted(.dateTime.weekday(.wide).month(.wide).day())
     }
     
     private var completedSessions: [ReadingSession] {
@@ -166,92 +185,177 @@ public struct TodayDashboardView: View {
     }
     
     public var body: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                // Active Reading Banner (when a timer is running or paused)
-                if timerService.activeState != nil {
-                    activeSessionBanner
-                }
-                
-                // 0. Desk Podium Centerpiece (Upright Book + Quick Bookmark Steppers + Pace ETA)
-                if !allBooks.isEmpty {
-                    DeskPodiumView(
-                        currentlyReadingBooks: currentlyReadingBooks,
-                        upNextBook: upNextBook,
-                        allCompletedSessions: completedSessions,
-                        dailyGoalMinutes: dailyGoalMinutes,
-                        activeBookId: timerService.activeState?.bookId,
-                        isTimerRunning: timerService.isRunning,
-                        onQuickPageDelta: { book, delta in
-                            applyQuickPageDelta(to: book, delta: delta)
-                        },
-                        onStartOrResumeSession: { book in
-                            if timerService.activeState?.bookId == book.id {
-                                showingActiveSessionModal = true
-                            } else if timerService.activeState == nil {
-                                startNewSession(book: book, startPage: book.currentPage)
-                            } else {
-                                showingActiveSessionModal = true
+        GeometryReader { outerGeo in
+            let isWideLayout = outerGeo.size.width >= 860
+            
+            ScrollView {
+                VStack(spacing: 22) {
+                    // Editorial Masthead Header
+                    editorialMastheadHeader
+                    
+                    // Milestone Celebration Banner (Goal Met or Book Finished)
+                    if let banner = milestoneBanner {
+                        milestoneCelebrationCard(banner: banner)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    
+                    // Active Reading Banner (when a timer is running or paused)
+                    if timerService.activeState != nil {
+                        activeSessionBanner
+                    }
+                    
+                    // Bento Hero: Podium + Daily Progress (Side-by-side on wide iPad/macOS)
+                    if !allBooks.isEmpty {
+                        if isWideLayout {
+                            HStack(alignment: .top, spacing: 20) {
+                                DeskPodiumView(
+                                    currentlyReadingBooks: currentlyReadingBooks,
+                                    upNextBook: upNextBook,
+                                    allCompletedSessions: completedSessions,
+                                    dailyGoalMinutes: dailyGoalMinutes,
+                                    activeBookId: timerService.activeState?.bookId,
+                                    isTimerRunning: timerService.isRunning,
+                                    onQuickPageDelta: { book, delta in
+                                        applyQuickPageDelta(to: book, delta: delta)
+                                    },
+                                    onStartOrResumeSession: { book in
+                                        if timerService.activeState?.bookId == book.id {
+                                            showingActiveSessionModal = true
+                                        } else if timerService.activeState == nil {
+                                            startNewSession(book: book, startPage: book.currentPage)
+                                        } else {
+                                            showingActiveSessionModal = true
+                                        }
+                                    },
+                                    onStartUpNextBook: { nextBook in
+                                        nextBook.status = .currentlyReading
+                                        if nextBook.startDate == nil { nextBook.startDate = Date() }
+                                        nextBook.queueOrder = nil
+                                        nextBook.updatedAt = Date()
+                                        try? modelContext.save()
+                                        IncomingShareProcessor.refreshBookCache(in: modelContext)
+                                        startNewSession(book: nextBook, startPage: nextBook.currentPage)
+                                    },
+                                    onPickAnotherBook: {
+                                        showingBookPicker = true
+                                    }
+                                )
+                                .frame(maxWidth: .infinity)
+                                
+                                VStack(spacing: 16) {
+                                    DailyProgressCard(
+                                        todaySeconds: todayStats.todaySeconds,
+                                        goalSeconds: dailyGoalSeconds,
+                                        sessionCountToday: todayStats.sessionCountToday,
+                                        currentStreakDays: todayStats.streak.currentStreak,
+                                        dailyPagesToday: todayStats.todayPages,
+                                        dailyPagesGoal: goals.first?.dailyPages,
+                                        freezesAvailable: todayStats.streak.freezesAvailable,
+                                        isTodayRestDay: todayStats.streak.isTodayRestDay
+                                    )
+                                    
+                                    if let yearlyProgress = yearlyChallengeProgress {
+                                        YearlyReadingChallengeCard(progress: yearlyProgress)
+                                    }
+                                }
+                                .frame(width: min(max(330, outerGeo.size.width * 0.37), 410))
                             }
-                        },
-                        onStartUpNextBook: { nextBook in
-                            nextBook.status = .currentlyReading
-                            if nextBook.startDate == nil { nextBook.startDate = Date() }
-                            nextBook.queueOrder = nil
-                            nextBook.updatedAt = Date()
-                            try? modelContext.save()
-                            IncomingShareProcessor.refreshBookCache(in: modelContext)
-                            startNewSession(book: nextBook, startPage: nextBook.currentPage)
-                        },
-                        onPickAnotherBook: {
-                            showingBookPicker = true
+                        } else {
+                            DeskPodiumView(
+                                currentlyReadingBooks: currentlyReadingBooks,
+                                upNextBook: upNextBook,
+                                allCompletedSessions: completedSessions,
+                                dailyGoalMinutes: dailyGoalMinutes,
+                                activeBookId: timerService.activeState?.bookId,
+                                isTimerRunning: timerService.isRunning,
+                                onQuickPageDelta: { book, delta in
+                                    applyQuickPageDelta(to: book, delta: delta)
+                                },
+                                onStartOrResumeSession: { book in
+                                    if timerService.activeState?.bookId == book.id {
+                                        showingActiveSessionModal = true
+                                    } else if timerService.activeState == nil {
+                                        startNewSession(book: book, startPage: book.currentPage)
+                                    } else {
+                                        showingActiveSessionModal = true
+                                    }
+                                },
+                                onStartUpNextBook: { nextBook in
+                                    nextBook.status = .currentlyReading
+                                    if nextBook.startDate == nil { nextBook.startDate = Date() }
+                                    nextBook.queueOrder = nil
+                                    nextBook.updatedAt = Date()
+                                    try? modelContext.save()
+                                    IncomingShareProcessor.refreshBookCache(in: modelContext)
+                                    startNewSession(book: nextBook, startPage: nextBook.currentPage)
+                                },
+                                onPickAnotherBook: {
+                                    showingBookPicker = true
+                                }
+                            )
+                            
+                            DailyProgressCard(
+                                todaySeconds: todayStats.todaySeconds,
+                                goalSeconds: dailyGoalSeconds,
+                                sessionCountToday: todayStats.sessionCountToday,
+                                currentStreakDays: todayStats.streak.currentStreak,
+                                dailyPagesToday: todayStats.todayPages,
+                                dailyPagesGoal: goals.first?.dailyPages,
+                                freezesAvailable: todayStats.streak.freezesAvailable,
+                                isTodayRestDay: todayStats.streak.isTodayRestDay
+                            )
+                            
+                            if let yearlyProgress = yearlyChallengeProgress {
+                                YearlyReadingChallengeCard(progress: yearlyProgress)
+                            }
                         }
-                    )
+                    } else {
+                        DailyProgressCard(
+                            todaySeconds: todayStats.todaySeconds,
+                            goalSeconds: dailyGoalSeconds,
+                            sessionCountToday: todayStats.sessionCountToday,
+                            currentStreakDays: todayStats.streak.currentStreak,
+                            dailyPagesToday: todayStats.todayPages,
+                            dailyPagesGoal: goals.first?.dailyPages,
+                            freezesAvailable: todayStats.streak.freezesAvailable,
+                            isTodayRestDay: todayStats.streak.isTodayRestDay
+                        )
+                        
+                        if allSessions.isEmpty && !hasDismissedQuickStart {
+                            quickStartWelcomeCard
+                        }
+                        
+                        if let yearlyProgress = yearlyChallengeProgress {
+                            YearlyReadingChallengeCard(progress: yearlyProgress)
+                        }
+                        
+                        startReadingControlBar
+                    }
+                    
+                    // Smarter Secondary Shelf: Other active books OR Up Next queue
+                    if currentlyReadingBooks.count > 1 {
+                        currentlyReadingSection
+                    } else if currentlyReadingBooks.isEmpty && wantToReadQueueBooks.count > 1 {
+                        upNextQueueShelfSection
+                    } else if currentlyReadingBooks.count == 1 && !wantToReadQueueBooks.isEmpty {
+                        upNextQueueShelfSection
+                    }
+                    
+                    // Recent Reading Sessions
+                    if !recentSessions.isEmpty {
+                        recentSessionsSection
+                    }
+                    
+                    // Non-intrusive editorial quote footer
+                    motivationalCard
                 }
-                
-                // 1. Apple-Style Minimalist Reading Dial & Streaks Card
-                DailyProgressCard(
-                    todaySeconds: todayStats.todaySeconds,
-                    goalSeconds: dailyGoalSeconds,
-                    sessionCountToday: todayStats.sessionCountToday,
-                    currentStreakDays: todayStats.streak.currentStreak,
-                    dailyPagesToday: todayStats.todayPages,
-                    dailyPagesGoal: goals.first?.dailyPages,
-                    freezesAvailable: todayStats.streak.freezesAvailable,
-                    isTodayRestDay: todayStats.streak.isTodayRestDay
-                )
-                
-                // 1b. First-Run Quick Start (when library is empty)
-                if allBooks.isEmpty && allSessions.isEmpty && !hasDismissedQuickStart {
-                    quickStartWelcomeCard
-                }
-                
-                // 1c. Yearly Reading Challenge (if configured)
-                if let yearlyProgress = yearlyChallengeProgress {
-                    YearlyReadingChallengeCard(progress: yearlyProgress)
-                }
-                
-                // 2. Primary Start Reading Action & Quick Add
-                startReadingControlBar
-                
-                // 3. Currently Reading Section
-                if !currentlyReadingBooks.isEmpty {
-                    currentlyReadingSection
-                }
-                
-                // 4. Recent Reading Sessions
-                if !recentSessions.isEmpty {
-                    recentSessionsSection
-                }
-                
-                // 5. Non-intrusive motivational quote
-                motivationalCard
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
         }
         .BookStrideBackground()
         .navigationTitle("Today")
+        .animation(BookStrideMotion.snappy, value: milestoneBanner != nil)
         .sheet(isPresented: $showingBookPicker) {
             BookPickerSheet(
                 onSelectBook: { book, startPage in
@@ -311,6 +415,7 @@ public struct TodayDashboardView: View {
         .onAppear {
             IncomingShareProcessor.reconcileExternalUpdates(modelContext: modelContext)
             syncTodayProgress()
+            didCelebrateDailyGoalToday = todayStats.todaySeconds >= dailyGoalSeconds
             if timerService.shouldOpenTimerModal {
                 showingActiveSessionModal = true
                 timerService.shouldOpenTimerModal = false
@@ -323,8 +428,16 @@ public struct TodayDashboardView: View {
                 timerService.shouldTriggerBookPicker = false
             }
         }
-        .onChange(of: todayStats.todaySeconds) { _, _ in
+        .onChange(of: todayStats.todaySeconds) { oldValue, newValue in
             syncTodayProgress()
+            if !didCelebrateDailyGoalToday && oldValue < dailyGoalSeconds && newValue >= dailyGoalSeconds {
+                didCelebrateDailyGoalToday = true
+                milestoneBanner = (
+                    title: "Daily Reading Goal Completed!",
+                    subtitle: "You reached \(dailyGoalMinutes) minutes today and extended your streak.",
+                    icon: "sparkles"
+                )
+            }
         }
         .onChange(of: timerService.shouldOpenTimerModal) { _, open in
             if open {
@@ -362,9 +475,17 @@ public struct TodayDashboardView: View {
         guard updated != current else { return }
         book.currentPage = updated
         if let total = book.totalPages, updated >= total {
+            let wasAlreadyFinished = (book.status == .finished)
             book.status = .finished
             if book.finishDate == nil {
                 book.finishDate = Date()
+            }
+            if !wasAlreadyFinished {
+                milestoneBanner = (
+                    title: "Finished “\(book.title)”!",
+                    subtitle: "Marked complete at page \(updated). Visit Book Detail to leave a rating.",
+                    icon: "checkmark.seal.fill"
+                )
             }
         }
         book.updatedAt = Date()
@@ -374,15 +495,161 @@ public struct TodayDashboardView: View {
     
     // MARK: - Subviews
     
+    private var editorialMastheadHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 16) {
+                mastheadGreetingBlock
+                Spacer()
+                mastheadQuickActions
+            }
+            
+            VStack(alignment: .leading, spacing: 12) {
+                mastheadGreetingBlock
+                mastheadQuickActions
+            }
+        }
+    }
+    
+    private var mastheadGreetingBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(timeOfDayGreeting)
+                .font(.system(.title, design: .serif, weight: .bold))
+                .foregroundColor(BookStrideTheme.deepCharcoal)
+            
+            HStack(spacing: 10) {
+                Text(todayFormattedDate)
+                    .font(.subheadline)
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                
+                if todayStats.streak.currentStreak > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill")
+                            .foregroundColor(BookStrideTheme.streakAmber)
+                        Text("\(todayStats.streak.currentStreak)d streak")
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        if todayStats.streak.freezesAvailable > 0 {
+                            Text("• \(todayStats.streak.freezesAvailable)🛡")
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .BookStrideSurface(.inset, cornerRadius: 14)
+                }
+            }
+        }
+    }
+    
+    private var mastheadQuickActions: some View {
+        HStack(spacing: 10) {
+            Button {
+                showingManualSessionSheet = true
+            } label: {
+                Label("Log Session", systemImage: "plus.circle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .BookStrideSurface(.standard, cornerRadius: 20)
+            }
+            .buttonStyle(TactileCardButtonStyle())
+            .bookStrideInteractiveHover(lift: -2)
+            
+            Button {
+                showingAddBookSheet = true
+            } label: {
+                Label("Add Book", systemImage: "book.badge.plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .BookStrideSurface(.standard, cornerRadius: 20)
+            }
+            .buttonStyle(TactileCardButtonStyle())
+            .bookStrideInteractiveHover(lift: -2)
+            
+            if !allBooks.isEmpty {
+                Button {
+                    if timerService.activeState != nil {
+                        showingActiveSessionModal = true
+                    } else {
+                        showingBookPicker = true
+                    }
+                } label: {
+                    Label(timerService.activeState != nil ? "Open Timer" : "Pick & Read", systemImage: timerService.activeState != nil ? "timer" : "play.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 9)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(Capsule())
+                        .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 2)
+                }
+                .buttonStyle(TactileCardButtonStyle())
+                .bookStrideInteractiveHover(lift: -2)
+            }
+        }
+    }
+    
+    private func milestoneCelebrationCard(banner: (title: String, subtitle: String, icon: String)) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: banner.icon)
+                .font(.title3.weight(.semibold))
+                .foregroundColor(BookStrideTheme.streakAmber)
+                .frame(width: 40, height: 40)
+                .background(BookStrideTheme.streakAmber.opacity(0.14))
+                .clipShape(Circle())
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(banner.title)
+                    .font(.system(.subheadline, design: .serif, weight: .bold))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                Text(banner.subtitle)
+                    .font(.caption)
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+            }
+            
+            Spacer()
+            
+            Button {
+                withAnimation(BookStrideMotion.snappy) {
+                    milestoneBanner = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .padding(8)
+                    .background(BookStrideTheme.insetSurface)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss celebration")
+        }
+        .padding(16)
+        .background(
+            LinearGradient(
+                colors: [BookStrideTheme.streakAmber.opacity(0.08), Color.clear],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        )
+        .BookStrideSurface(.hero, cornerRadius: 16)
+    }
+    
     private var activeSessionBanner: some View {
-        Button {
+        let coverTint = activeBook.flatMap { BookStrideTheme.bookCoverColors[$0.coverColorHex] } ?? BookStrideTheme.forestGreen
+        
+        return Button {
             showingActiveSessionModal = true
         } label: {
             HStack(spacing: 16) {
-                // Pulsing indicator
                 Circle()
-                    .fill(timerService.isPaused ? Color.orange : BookStrideTheme.forestGreen)
+                    .fill(timerService.isPaused ? BookStrideTheme.streakAmber : coverTint)
                     .frame(width: 12, height: 12)
+                    .shadow(color: (timerService.isPaused ? BookStrideTheme.streakAmber : coverTint).opacity(0.45), radius: 5)
                 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(timerService.isPaused ? "Paused Reading Session" : "Reading in Progress")
@@ -400,13 +667,24 @@ public struct TodayDashboardView: View {
                 Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
                     .font(.system(.title3, design: .monospaced, weight: .semibold))
                     .foregroundColor(BookStrideTheme.deepCharcoal)
+                    .bookStrideNumericTransition(value: timerService.currentElapsedSeconds)
                 
                 Image(systemName: "chevron.right")
                     .foregroundColor(BookStrideTheme.mutedSlate)
             }
             .padding()
-            .BookStrideCardStyle()
+            .background(
+                LinearGradient(
+                    colors: [coverTint.opacity(0.08), Color.clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            )
+            .BookStrideSurface(.hero, cornerRadius: 16)
         }
+        .buttonStyle(TactileCardButtonStyle())
+        .bookStrideInteractiveHover(lift: -2, highlightColor: coverTint)
     }
     
     private var startReadingControlBar: some View {
@@ -469,10 +747,13 @@ public struct TodayDashboardView: View {
     
     private var currentlyReadingSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeaderView(title: "Currently Reading")
+            SectionHeaderView(
+                title: "Also on Your Desk",
+                subtitle: "\(currentlyReadingBooks.count) books in progress"
+            )
             
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
+                HStack(spacing: 16) {
                     ForEach(currentlyReadingBooks) { book in
                         NavigationLink {
                             BookDetailView(book: book)
@@ -484,8 +765,8 @@ public struct TodayDashboardView: View {
                                     author: book.author,
                                     colorHex: book.coverColorHex,
                                     iconName: book.coverIcon,
-                                    width: 70,
-                                    height: 105,
+                                    width: 66,
+                                    height: 99,
                                     cornerRadius: 6
                                 )
                                 
@@ -507,16 +788,80 @@ public struct TodayDashboardView: View {
                                         .frame(width: 140)
                                     
                                     Text(Formatters.formatPages(current: book.currentPage, total: book.totalPages))
-                                        .font(.caption2)
+                                        .font(.caption2.monospacedDigit())
                                         .foregroundColor(BookStrideTheme.mutedSlate)
                                 }
                             }
                             .padding(14)
-                            .BookStrideCardStyle()
+                            .BookStrideSurface(.standard, cornerRadius: 14)
                         }
+                        .buttonStyle(TactileCardButtonStyle())
+                        .bookStrideInteractiveHover(lift: -3)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+    
+    private var upNextQueueShelfSection: some View {
+        let shelfBooks = currentlyReadingBooks.isEmpty
+            ? Array(wantToReadQueueBooks.dropFirst().prefix(8))
+            : Array(wantToReadQueueBooks.prefix(8))
+        
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionHeaderView(
+                title: "Up Next in Your Queue",
+                subtitle: "Ready when you turn the final page"
+            )
+            
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(shelfBooks) { book in
+                        NavigationLink {
+                            BookDetailView(book: book)
+                        } label: {
+                            HStack(spacing: 14) {
+                                BookCoverThumbnail(
+                                    imageData: book.coverImageData,
+                                    title: book.title,
+                                    author: book.author,
+                                    colorHex: book.coverColorHex,
+                                    iconName: book.coverIcon,
+                                    width: 60,
+                                    height: 90,
+                                    cornerRadius: 6
+                                )
+                                
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(book.title)
+                                        .font(.system(.subheadline, design: .serif, weight: .bold))
+                                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                                        .lineLimit(2)
+                                    
+                                    if !book.author.isEmpty {
+                                        Text(book.author)
+                                            .font(.caption)
+                                            .foregroundColor(BookStrideTheme.mutedSlate)
+                                            .lineLimit(1)
+                                    }
+                                    
+                                    if let total = book.totalPages, total > 0 {
+                                        Text("\(total) pages")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                    }
+                                }
+                                .frame(width: 135, alignment: .leading)
+                            }
+                            .padding(12)
+                            .BookStrideSurface(.standard, cornerRadius: 14)
+                        }
+                        .buttonStyle(TactileCardButtonStyle())
+                        .bookStrideInteractiveHover(lift: -3)
+                    }
+                }
+                .padding(.vertical, 6)
             }
         }
     }
@@ -547,7 +892,7 @@ public struct TodayDashboardView: View {
             Spacer()
         }
         .padding(18)
-        .BookStrideCardStyle()
+        .BookStrideSurface(.inset, cornerRadius: 14)
     }
     
     private var quickStartWelcomeCard: some View {

@@ -15,6 +15,9 @@ public struct ActiveSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @ObservedObject var timerService: ReadingTimerService
+    @Query private var goals: [ReadingGoal]
+    @Query(sort: \ReadingSession.startedAt, order: .reverse)
+    private var allSessions: [ReadingSession]
     
     public var associatedBook: Book?
     public var onFinish: (Int?, String?) -> Void
@@ -36,6 +39,51 @@ public struct ActiveSessionView: View {
     @State private var didCelebrateTarget: Bool = false
     
     private let targetPresets = [15, 25, 45, 60]
+    
+    private var bookAccentColor: Color {
+        guard let hex = associatedBook?.coverColorHex else {
+            return BookStrideTheme.forestGreen
+        }
+        return BookStrideTheme.bookCoverColors[hex] ?? BookStrideTheme.forestGreen
+    }
+    
+    private var dailyGoalSeconds: Int {
+        max(60, (goals.first?.dailyMinutes ?? 30) * 60)
+    }
+    
+    private var todayTotalSecondsIncludingActive: Int {
+        let cal = Calendar.current
+        let startOfToday = cal.startOfDay(for: Date())
+        var completedToday = 0
+        for s in allSessions where s.status == .completed {
+            let activeSec = s.activeDurationSeconds
+            guard activeSec > 0 else { continue }
+            let end = s.endedAt ?? s.startedAt.addingTimeInterval(Double(activeSec))
+            let allocations = DateUtilities.splitSessionAcrossDays(
+                startedAt: s.startedAt,
+                endedAt: end,
+                activeSeconds: activeSec,
+                calendar: cal
+            )
+            for alloc in allocations where alloc.date == startOfToday {
+                completedToday += alloc.activeSeconds
+            }
+        }
+        return completedToday + timerService.currentElapsedSeconds
+    }
+    
+    private var focusRingProgress: Double {
+        if let targetMins = sessionTargetMinutes {
+            let targetSeconds = Double(max(60, targetMins * 60))
+            return Double(timerService.currentElapsedSeconds) / targetSeconds
+        }
+        return Double(todayTotalSecondsIncludingActive) / Double(dailyGoalSeconds)
+    }
+    
+    private var dailyGoalRemainingMinutes: Int {
+        let diff = dailyGoalSeconds - todayTotalSecondsIncludingActive
+        return max(0, Int(ceil(Double(diff) / 60.0)))
+    }
     
     public init(
         timerService: ReadingTimerService,
@@ -282,131 +330,189 @@ public struct ActiveSessionView: View {
     // MARK: - Subviews (Standard, Quiet Zen HUD & Compact Split-View Companion)
     
     private var standardTimerView: some View {
-        VStack(spacing: 0) {
-            ScrollView(showsIndicators: true) {
-                VStack(spacing: 22) {
-                    if let book = associatedBook {
-                        HStack(spacing: 16) {
-                            BookCoverThumbnail(
-                                imageData: book.coverImageData,
-                                title: book.title,
-                                author: book.author,
-                                colorHex: book.coverColorHex,
-                                iconName: book.coverIcon,
-                                width: 64,
-                                height: 96,
-                                cornerRadius: 6
-                            )
-                            
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(book.title)
-                                    .font(.system(.title3, design: .serif, weight: .bold))
-                                    .foregroundColor(BookStrideTheme.deepCharcoal)
-                                    .lineLimit(2)
+        ZStack {
+            Color.clear
+                .BookStrideBackground()
+            
+            // Ambient cover-tinted radial aura
+            RadialGradient(
+                colors: [
+                    (timerService.isPaused ? BookStrideTheme.streakAmber : bookAccentColor).opacity(zenBreathPulse ? 0.16 : 0.08),
+                    Color.clear
+                ],
+                center: .center,
+                startRadius: 20,
+                endRadius: 340
+            )
+            .ignoresSafeArea()
+            
+            VStack(spacing: 0) {
+                ScrollView(showsIndicators: true) {
+                    VStack(spacing: 20) {
+                        if let book = associatedBook {
+                            HStack(spacing: 16) {
+                                BookCoverThumbnail(
+                                    imageData: book.coverImageData,
+                                    title: book.title,
+                                    author: book.author,
+                                    colorHex: book.coverColorHex,
+                                    iconName: book.coverIcon,
+                                    width: 60,
+                                    height: 90,
+                                    cornerRadius: 6
+                                )
                                 
-                                if !book.author.isEmpty {
-                                    Text(book.author)
-                                        .font(.subheadline)
-                                        .foregroundColor(BookStrideTheme.mutedSlate)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(book.title)
+                                        .font(.system(.title3, design: .serif, weight: .bold))
+                                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                                        .lineLimit(2)
+                                    
+                                    if !book.author.isEmpty {
+                                        Text(book.author)
+                                            .font(.subheadline)
+                                            .foregroundColor(BookStrideTheme.mutedSlate)
+                                    }
+                                    
+                                    Text(Formatters.formatPages(current: livePageValue, total: book.totalPages))
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundColor(BookStrideTheme.forestGreen)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .BookStrideSurface(.inset, cornerRadius: 10)
+                                        .bookStrideNumericTransition(value: livePageValue)
                                 }
-                                
-                                Text(Formatters.formatPages(current: livePageValue, total: book.totalPages))
-                                    .font(.caption)
-                                    .foregroundColor(BookStrideTheme.forestGreen)
+                                Spacer()
                             }
-                            Spacer()
+                            .padding(16)
+                            .background(
+                                LinearGradient(
+                                    colors: [bookAccentColor.opacity(0.08), Color.clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            )
+                            .BookStrideSurface(.hero, cornerRadius: 16)
+                            .padding(.horizontal, 24)
                         }
-                        .padding(16)
-                        .BookStrideCardStyle()
-                        .padding(.horizontal, 24)
-                    }
-                    
-                    VStack(spacing: 12) {
-                        Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
-                            .font(.system(size: 64, weight: .light, design: .monospaced))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
                         
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(timerService.isPaused ? Color.orange : BookStrideTheme.forestGreen)
-                                .frame(width: 8, height: 8)
+                        VStack(spacing: 14) {
+                            CircularProgressRing(
+                                progress: focusRingProgress,
+                                lineWidth: 12,
+                                strokeColor: timerService.isPaused ? BookStrideTheme.streakAmber : bookAccentColor,
+                                trackColor: BookStrideTheme.warmBeige.opacity(0.28),
+                                useGradient: !timerService.isPaused,
+                                showsGlow: true
+                            ) {
+                                VStack(spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                                            .frame(width: 7, height: 7)
+                                        Text(timerService.isPaused ? "PAUSED" : "READING")
+                                            .font(.caption2.weight(.semibold))
+                                            .tracking(1.6)
+                                            .foregroundColor(BookStrideTheme.mutedSlate)
+                                    }
+                                    
+                                    Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
+                                        .font(.system(size: 48, weight: .light, design: .monospaced))
+                                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                                        .minimumScaleFactor(0.7)
+                                        .lineLimit(1)
+                                        .bookStrideNumericTransition(value: timerService.currentElapsedSeconds)
+                                    
+                                    if dailyGoalRemainingMinutes == 0 {
+                                        Label("Daily goal met!", systemImage: "checkmark.seal.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                    } else {
+                                        Text("\(dailyGoalRemainingMinutes)m to daily goal")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(BookStrideTheme.mutedSlate)
+                                            .bookStrideNumericTransition(value: dailyGoalRemainingMinutes)
+                                    }
+                                }
+                                .padding(.horizontal, 20)
+                            }
+                            .frame(width: 232, height: 232)
                             
-                            Text(timerService.isPaused ? "Session Paused" : "Actively Reading")
+                            sprintTargetControls
+                        }
+                        
+                        if associatedBook != nil {
+                            VStack(spacing: 6) {
+                                Text("Quick Page Bump • p. \(livePageValue)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(BookStrideTheme.mutedSlate)
+                                    .bookStrideNumericTransition(value: livePageValue)
+                                QuickPageStepperControl(
+                                    page: $livePageValue,
+                                    minPage: timerService.activeState?.startPage ?? 0,
+                                    maxPage: associatedBook?.totalPages,
+                                    compact: true
+                                ) { newVal in
+                                    endPageString = "\(newVal)"
+                                }
+                            }
+                            .padding(.horizontal, 24)
+                        }
+                        
+                        // Quick Actions: Open Apple Books & Keep Screen Awake
+                        HStack(spacing: 10) {
+                            Button {
+                                AppleBooksService.openBook(urlString: associatedBook?.appleBooksURL, fallbackToApp: true)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "book.pages")
+                                    Text(associatedBook?.hasAppleBooksLink == true ? "Open Book in Apple Books" : "Open Apple Books")
+                                }
+                                .font(.callout.weight(.medium))
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Capsule().stroke(BookStrideTheme.forestGreen.opacity(0.4), lineWidth: 1))
+                            }
+                            .buttonStyle(TactileCardButtonStyle())
+                            
+                            #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                            Button {
+                                keepScreenAwake.toggle()
+                                updateIdleTimer()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: keepScreenAwake ? "sun.max.fill" : "moon.zzz")
+                                    Text(keepScreenAwake ? "Screen Awake" : "Auto-Lock")
+                                }
                                 .font(.caption.weight(.medium))
-                                .textCase(.uppercase)
-                                .foregroundColor(BookStrideTheme.mutedSlate)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(BookStrideTheme.cardLight))
-                        
-                        sprintTargetControls
-                    }
-                    
-                    if associatedBook != nil {
-                        VStack(spacing: 6) {
-                            Text("Quick Page Bump • p. \(livePageValue)")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(BookStrideTheme.mutedSlate)
-                            QuickPageStepperControl(
-                                page: $livePageValue,
-                                minPage: timerService.activeState?.startPage ?? 0,
-                                maxPage: associatedBook?.totalPages,
-                                compact: true
-                            ) { newVal in
-                                endPageString = "\(newVal)"
+                                .foregroundColor(keepScreenAwake ? .white : BookStrideTheme.mutedSlate)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(keepScreenAwake ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight))
+                                .overlay(Capsule().stroke(BookStrideTheme.borderLight, lineWidth: keepScreenAwake ? 0 : 1))
                             }
+                            .buttonStyle(TactileCardButtonStyle())
+                            #endif
                         }
-                        .padding(.horizontal, 24)
                     }
-                    
-                    // Quick Actions: Open Apple Books & Keep Screen Awake
-                    HStack(spacing: 10) {
-                        Button {
-                            AppleBooksService.openBook(urlString: associatedBook?.appleBooksURL, fallbackToApp: true)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "book.pages")
-                                Text(associatedBook?.hasAppleBooksLink == true ? "Open Book in Apple Books" : "Open Apple Books")
-                            }
-                            .font(.callout.weight(.medium))
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Capsule().stroke(BookStrideTheme.forestGreen.opacity(0.4), lineWidth: 1))
-                        }
-                        
-                        #if canImport(UIKit) && !targetEnvironment(macCatalyst)
-                        Button {
-                            keepScreenAwake.toggle()
-                            updateIdleTimer()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: keepScreenAwake ? "sun.max.fill" : "moon.zzz")
-                                Text(keepScreenAwake ? "Screen Awake" : "Auto-Lock")
-                            }
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(keepScreenAwake ? .white : BookStrideTheme.mutedSlate)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(Capsule().fill(keepScreenAwake ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight))
-                            .overlay(Capsule().stroke(BookStrideTheme.borderLight, lineWidth: keepScreenAwake ? 0 : 1))
-                        }
-                        .buttonStyle(.plain)
-                        #endif
-                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
+                
+                Divider()
+                    .overlay(BookStrideTheme.borderLight)
+                
+                sessionPrimaryControls
+                    .padding(.top, 14)
             }
-            
-            Divider()
-                .overlay(BookStrideTheme.borderLight)
-            
-            sessionPrimaryControls
-                .padding(.top, 14)
         }
-        .background(BookStrideTheme.warmIvory.ignoresSafeArea())
+        .onAppear {
+            withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
+                zenBreathPulse = true
+            }
+        }
     }
     
     private var quietZenHUDView: some View {
@@ -461,6 +567,7 @@ public struct ActiveSessionView: View {
                         Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
                             .font(.system(size: 68, weight: .ultraLight, design: .monospaced))
                             .foregroundColor(.white.opacity(0.95))
+                            .bookStrideNumericTransition(value: timerService.currentElapsedSeconds)
                         
                         Text(timerService.isPaused ? "PAUSED" : "QUIET FOCUS")
                             .font(.caption2.weight(.semibold))
@@ -561,6 +668,7 @@ public struct ActiveSessionView: View {
                     Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
                         .font(.system(size: 52, weight: .light, design: .monospaced))
                         .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .bookStrideNumericTransition(value: timerService.currentElapsedSeconds)
                     
                     sprintTargetControls
                     
@@ -666,10 +774,9 @@ public struct ActiveSessionView: View {
                 .foregroundColor(BookStrideTheme.deepCharcoal)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
-                .background(BookStrideTheme.cardLight)
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(BookStrideTheme.borderLight, lineWidth: 1))
-                .cornerRadius(14)
+                .BookStrideSurface(.standard, cornerRadius: 14)
             }
+            .buttonStyle(TactileCardButtonStyle())
             
             Button {
                 timerService.pauseSession()
@@ -686,7 +793,9 @@ public struct ActiveSessionView: View {
                 .padding(.vertical, 16)
                 .background(BookStrideTheme.forestGreen)
                 .cornerRadius(14)
+                .shadow(color: BookStrideTheme.forestGreen.opacity(0.25), radius: 8, x: 0, y: 3)
             }
+            .buttonStyle(TactileCardButtonStyle())
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 24)
@@ -713,8 +822,10 @@ public struct ActiveSessionView: View {
     private func targetPresetPill(label: String, minutes: Int?) -> some View {
         let isSelected = sessionTargetMinutes == minutes
         return Button {
-            sessionTargetMinutes = minutes
-            didCelebrateTarget = false
+            withAnimation(BookStrideMotion.snappy) {
+                sessionTargetMinutes = minutes
+                didCelebrateTarget = false
+            }
         } label: {
             Text(label)
                 .font(.caption.weight(.medium))
@@ -728,7 +839,7 @@ public struct ActiveSessionView: View {
                         .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
     }
     
     private func updateIdleTimer() {

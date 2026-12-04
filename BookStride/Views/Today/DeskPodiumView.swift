@@ -88,6 +88,7 @@ public struct DeskPodiumView: View {
     private func podiumCard(for book: Book) -> some View {
         let isBookActiveTimer = (activeBookId == book.id)
         let forecast = book.forecast(dailyReadingMinutes: dailyGoalMinutes, fallbackSessions: allCompletedSessions)
+        let coverAccent = BookStrideTheme.bookCoverColors[book.coverColorHex] ?? BookStrideTheme.forestGreen
         
         return VStack(spacing: 16) {
             // Top bar: Podium title & multi-book switcher
@@ -104,26 +105,31 @@ public struct DeskPodiumView: View {
                 if currentlyReadingBooks.count > 1 && activeBookId == nil {
                     HStack(spacing: 8) {
                         Button {
-                            selectedIndex = (selectedIndex - 1 + currentlyReadingBooks.count) % currentlyReadingBooks.count
+                            withAnimation(BookStrideMotion.snappy) {
+                                selectedIndex = (selectedIndex - 1 + currentlyReadingBooks.count) % currentlyReadingBooks.count
+                            }
                         } label: {
                             Image(systemName: "chevron.left.circle.fill")
                                 .font(.title3)
                                 .foregroundColor(BookStrideTheme.mutedSlate)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
                         
                         Text("\(min(selectedIndex + 1, currentlyReadingBooks.count))/\(currentlyReadingBooks.count)")
                             .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundColor(BookStrideTheme.mutedSlate)
+                            .bookStrideNumericTransition(value: selectedIndex)
                         
                         Button {
-                            selectedIndex = (selectedIndex + 1) % currentlyReadingBooks.count
+                            withAnimation(BookStrideMotion.snappy) {
+                                selectedIndex = (selectedIndex + 1) % currentlyReadingBooks.count
+                            }
                         } label: {
                             Image(systemName: "chevron.right.circle.fill")
                                 .font(.title3)
                                 .foregroundColor(BookStrideTheme.mutedSlate)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
                     }
                 }
             }
@@ -141,7 +147,16 @@ public struct DeskPodiumView: View {
             }
         }
         .padding(24)
-        .BookStrideCardStyle(cornerRadius: 20)
+        .background(alignment: .topLeading) {
+            RadialGradient(
+                colors: [coverAccent.opacity(0.11), Color.clear],
+                center: .topLeading,
+                startRadius: 10,
+                endRadius: 340
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .BookStrideSurface(.hero, cornerRadius: 20)
     }
     
     private func uprightStandView(for book: Book, isGlowing: Bool) -> some View {
@@ -291,23 +306,36 @@ public struct DeskPodiumView: View {
             }
             
             // Progress bar & page label
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let total = book.totalPages, total > 0 {
-                    ProgressView(value: book.progressFraction)
-                        .tint(BookStrideTheme.forestGreen)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(BookStrideTheme.insetSurface)
+                                .frame(height: 7)
+                            Capsule()
+                                .fill(BookStrideTheme.forestGreen)
+                                .frame(width: max(book.progressFraction > 0 ? 8 : 0, geo.size.width * CGFloat(book.progressFraction)), height: 7)
+                                .animation(BookStrideMotion.snappy, value: book.progressFraction)
+                        }
+                    }
+                    .frame(height: 7)
                     HStack {
                         Text(Formatters.formatPages(current: book.currentPage, total: book.totalPages))
                             .font(.caption.monospacedDigit())
                             .foregroundColor(BookStrideTheme.mutedSlate)
+                            .bookStrideNumericTransition(value: book.currentPage ?? 0)
                         Spacer()
                         Text(Formatters.formatPercentage(book.progressFraction))
                             .font(.caption.weight(.semibold))
                             .foregroundColor(BookStrideTheme.forestGreen)
+                            .bookStrideNumericTransition(value: book.progressFraction)
                     }
                 } else {
                     Text(Formatters.formatPages(current: book.currentPage, total: book.totalPages))
                         .font(.caption.monospacedDigit())
                         .foregroundColor(BookStrideTheme.mutedSlate)
+                        .bookStrideNumericTransition(value: book.currentPage ?? 0)
                 }
             }
             
@@ -348,8 +376,9 @@ public struct DeskPodiumView: View {
                     .padding(.vertical, 11)
                     .background(BookStrideTheme.forestGreen)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
                 
                 if book.hasAppleBooksLink {
                     Button {
@@ -363,7 +392,7 @@ public struct DeskPodiumView: View {
                             .background(BookStrideTheme.forestGreen.opacity(0.10))
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
                 }
             }
             .padding(.top, 2)
@@ -425,7 +454,7 @@ public struct DeskPodiumView: View {
             Spacer()
         }
         .padding(20)
-        .BookStrideCardStyle(cornerRadius: 18)
+        .BookStrideSurface(.hero, cornerRadius: 18)
     }
     
     private var emptyDeskCard: some View {
@@ -448,7 +477,7 @@ public struct DeskPodiumView: View {
             Spacer()
         }
         .padding(20)
-        .BookStrideCardStyle(cornerRadius: 18)
+        .BookStrideSurface(.standard, cornerRadius: 18)
     }
 }
 
