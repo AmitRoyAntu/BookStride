@@ -232,10 +232,11 @@ public class ShareViewController: UIViewController {
             queryItems.append(URLQueryItem(name: "format", value: f))
         }
         
-        // Compact JSON data fallback for guaranteed parsing
+        // Compact JSON data fallback for guaranteed parsing (compress cover artwork first so it survives deep-link handoff)
         var compactItem = item
-        if (compactItem.coverImageData?.count ?? 0) > 30_000 {
-            compactItem.coverImageData = nil // keep deep link within standard URL length limits
+        if let cover = compactItem.coverImageData {
+            let compressed = CoverImageOptimizer.compressCoverData(cover, maxDimension: 260, quality: 0.60)
+            compactItem.coverImageData = compressed.count <= 30_000 ? compressed : nil
         }
         if let data = try? JSONEncoder().encode(compactItem) {
             queryItems.append(URLQueryItem(name: "data", value: data.base64EncodedString()))

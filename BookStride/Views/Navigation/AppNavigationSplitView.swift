@@ -2,7 +2,8 @@
 //  AppNavigationSplitView.swift
 //  BookStride
 //
-//  Adaptive NavigationSplitView designed for iPadOS responsive multitasking and full screen.
+//  Adaptive collapsible sidebar navigation designed for iPadOS and macOS.
+//  Collapses smoothly into an icon-only navigation rail when closed.
 //
 
 import SwiftUI
@@ -25,71 +26,251 @@ public enum NavigationSection: String, CaseIterable, Identifiable {
         case .settings: return "gearshape"
         }
     }
+    
+    public var activeIconName: String {
+        switch self {
+        case .today: return "sun.max.fill"
+        case .library: return "books.vertical.fill"
+        case .insights: return "chart.bar.xaxis"
+        case .journal: return "quote.opening"
+        case .settings: return "gearshape.fill"
+        }
+    }
 }
 
 public struct AppNavigationSplitView: View {
-    @State private var selectedSection: NavigationSection? = .today
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+    @AppStorage("BookStride_isSidebarCollapsed") private var isSidebarCollapsed: Bool = false
+    @ObservedObject private var timerService = ReadingTimerService.shared
+    
+    @State private var selectedSection: NavigationSection = .today
+    @State private var hoveredSection: NavigationSection? = nil
+    
+    private let expandedWidth: CGFloat = 236
+    private let collapsedWidth: CGFloat = 72
     
     public init() {}
     
+    private var useCompactTabLayout: Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .compact
+        #else
+        return false
+        #endif
+    }
+    
     public var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            // Sidebar
-            List(selection: $selectedSection) {
-                // BookStride App Branding Header
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "book.pages")
-                            .font(.title2)
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                        
-                        Text("BookStride")
-                            .font(.system(.title2, design: .serif, weight: .bold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                    }
-                    
-                    Text("Reading Tracker & Journal")
-                        .font(.caption2.weight(.medium))
-                        .foregroundColor(BookStrideTheme.mutedSlate)
-                }
-                .padding(.vertical, 8)
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                
-                Section {
-                    ForEach(NavigationSection.allCases) { section in
-                        NavigationLink(value: section) {
-                            Label {
-                                Text(section.rawValue)
-                                    .font(.headline)
-                                    .foregroundColor(BookStrideTheme.deepCharcoal)
-                            } icon: {
-                                Image(systemName: section.iconName)
-                                    .foregroundColor(selectedSection == section ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
-                            }
-                        }
-                        .listRowBackground(
-                            selectedSection == section
-                            ? BookStrideTheme.forestGreen.opacity(0.12)
-                            : Color.clear
-                        )
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationTitle("BookStride")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
-            .navigationDestination(for: NavigationSection.self) { section in
-                detailContent(for: section)
-            }
-        } detail: {
-            // Detail / Main Content Area
-            NavigationStack {
-                detailContent(for: selectedSection ?? .today)
+        Group {
+            if useCompactTabLayout {
+                compactTabView
+            } else {
+                collapsibleSidebarLayout
             }
         }
         .tint(BookStrideTheme.forestGreen)
+        .onChange(of: timerService.shouldOpenTimerModal) { _, shouldOpen in
+            if shouldOpen {
+                selectedSection = .today
+            }
+        }
+        .onChange(of: timerService.shouldTriggerBookPicker) { _, shouldTrigger in
+            if shouldTrigger {
+                selectedSection = .today
+            }
+        }
+    }
+    
+    // MARK: - Regular Width: Collapsible Sidebar + Detail
+    
+    private var collapsibleSidebarLayout: some View {
+        HStack(spacing: 0) {
+            sidebarRail
+            
+            Rectangle()
+                .fill(BookStrideTheme.borderLight)
+                .frame(width: 1)
+                .ignoresSafeArea(.container, edges: .vertical)
+            
+            NavigationStack {
+                detailContent(for: selectedSection)
+            }
+            .id(selectedSection)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .BookStrideBackground()
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isSidebarCollapsed)
+    }
+    
+    private var sidebarRail: some View {
+        VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 0) {
+            sidebarHeader
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+                .padding(.horizontal, isSidebarCollapsed ? 12 : 16)
+                .padding(.bottom, 12)
+            
+            VStack(spacing: 6) {
+                ForEach(NavigationSection.allCases) { section in
+                    sidebarButton(for: section)
+                }
+            }
+            .padding(.horizontal, isSidebarCollapsed ? 10 : 12)
+            
+            Spacer()
+        }
+        .frame(width: isSidebarCollapsed ? collapsedWidth : expandedWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(BookStrideTheme.cardLight.opacity(0.75).ignoresSafeArea(.container, edges: .vertical))
+    }
+    
+    @ViewBuilder
+    private var sidebarHeader: some View {
+        if isSidebarCollapsed {
+            VStack(spacing: 12) {
+                Image(systemName: "book.pages")
+                    .font(.title2)
+                    .foregroundColor(BookStrideTheme.forestGreen)
+                    .help("BookStride")
+                
+                collapseToggleButton
+            }
+            .padding(.top, 16)
+            .padding(.bottom, 14)
+        } else {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "book.pages")
+                    .font(.title2)
+                    .foregroundColor(BookStrideTheme.forestGreen)
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("BookStride")
+                        .font(.system(.title3, design: .serif, weight: .bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .lineLimit(1)
+                    
+                    Text("Reading Tracker")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                        .lineLimit(1)
+                }
+                
+                Spacer(minLength: 4)
+                
+                collapseToggleButton
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+        }
+    }
+    
+    private var collapseToggleButton: some View {
+        Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                isSidebarCollapsed.toggle()
+            }
+        } label: {
+            Image(systemName: isSidebarCollapsed ? "sidebar.right" : "sidebar.left")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(BookStrideTheme.mutedSlate)
+                .frame(width: 32, height: 32)
+                .background(BookStrideTheme.warmIvory.opacity(0.9))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(BookStrideTheme.borderLight, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(isSidebarCollapsed ? "Expand Navigation Bar (⌘\\)" : "Collapse Navigation Bar (⌘\\)")
+        .accessibilityLabel(isSidebarCollapsed ? "Expand navigation bar" : "Collapse navigation bar")
+    }
+    
+    private func sidebarButton(for section: NavigationSection) -> some View {
+        let isSelected = (selectedSection == section)
+        let isHovered = (hoveredSection == section)
+        let hasActiveTimerBadge = (section == .today && timerService.activeState != nil)
+        
+        return Button {
+            selectedSection = section
+        } label: {
+            HStack(spacing: 12) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: isSelected ? section.activeIconName : section.iconName)
+                        .font(.system(size: 17, weight: isSelected ? .semibold : .medium))
+                        .foregroundColor(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                        .frame(width: 24, height: 24)
+                    
+                    if hasActiveTimerBadge && isSidebarCollapsed {
+                        Circle()
+                            .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 3, y: -2)
+                    }
+                }
+                
+                if !isSidebarCollapsed {
+                    Text(section.rawValue)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .foregroundColor(isSelected ? BookStrideTheme.deepCharcoal : BookStrideTheme.deepCharcoal.opacity(0.85))
+                        .lineLimit(1)
+                    
+                    Spacer(minLength: 4)
+                    
+                    if hasActiveTimerBadge {
+                        Circle()
+                            .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                            .frame(width: 8, height: 8)
+                    }
+                }
+            }
+            .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+            .frame(width: isSidebarCollapsed ? 48 : nil, height: 44)
+            .frame(maxWidth: isSidebarCollapsed ? 48 : .infinity, alignment: isSidebarCollapsed ? .center : .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        isSelected
+                        ? BookStrideTheme.forestGreen.opacity(0.14)
+                        : (isHovered ? BookStrideTheme.borderLight.opacity(0.45) : Color.clear)
+                    )
+            )
+            .overlay(alignment: .leading) {
+                if isSelected && !isSidebarCollapsed {
+                    Capsule()
+                        .fill(BookStrideTheme.forestGreen)
+                        .frame(width: 3, height: 22)
+                        .padding(.leading, 3)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredSection = hovering ? section : (hoveredSection == section ? nil : hoveredSection)
+        }
+        .help(section.rawValue)
+        .accessibilityLabel(section.rawValue)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+    
+    // MARK: - Compact Width Fallback (iPhone / Narrow Slide Over)
+    
+    private var compactTabView: some View {
+        TabView(selection: $selectedSection) {
+            ForEach(NavigationSection.allCases) { section in
+                NavigationStack {
+                    detailContent(for: section)
+                }
+                .tabItem {
+                    Label(section.rawValue, systemImage: section.iconName)
+                }
+                .tag(section)
+            }
+        }
     }
     
     @ViewBuilder

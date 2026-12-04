@@ -143,7 +143,7 @@ public enum BookImportService {
             author: author,
             totalPages: pageCount,
             bookDescription: description,
-            coverImageData: coverData,
+            coverImageData: CoverImageOptimizer.compressOptionalCoverData(coverData),
             format: .pdf,
             fileName: fileName,
             isDRMProtected: pdfDocument.isEncrypted
@@ -223,7 +223,7 @@ public enum BookImportService {
             author: author,
             totalPages: nil, // EPUBs are reflowable; readers track progress or adjust pages
             bookDescription: description,
-            coverImageData: coverImageData,
+            coverImageData: CoverImageOptimizer.compressOptionalCoverData(coverImageData),
             format: .epub,
             fileName: fileName,
             isDRMProtected: hasEncryption

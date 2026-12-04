@@ -14,6 +14,8 @@ public struct DailyProgressCard: View {
     public var currentStreakDays: Int
     public var dailyPagesToday: Int
     public var dailyPagesGoal: Int?
+    public var freezesAvailable: Int
+    public var isTodayRestDay: Bool
     
     @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     
@@ -23,7 +25,9 @@ public struct DailyProgressCard: View {
         sessionCountToday: Int = 0,
         currentStreakDays: Int = 0,
         dailyPagesToday: Int = 0,
-        dailyPagesGoal: Int? = nil
+        dailyPagesGoal: Int? = nil,
+        freezesAvailable: Int = 0,
+        isTodayRestDay: Bool = false
     ) {
         self.todaySeconds = todaySeconds
         self.goalSeconds = max(60, goalSeconds)
@@ -31,6 +35,8 @@ public struct DailyProgressCard: View {
         self.currentStreakDays = currentStreakDays
         self.dailyPagesToday = max(0, dailyPagesToday)
         self.dailyPagesGoal = dailyPagesGoal
+        self.freezesAvailable = max(0, freezesAvailable)
+        self.isTodayRestDay = isTodayRestDay
     }
     
     private var progress: Double {
@@ -49,12 +55,12 @@ public struct DailyProgressCard: View {
     public var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 28) {
-                progressRing
+                appleReadingDial
                 metricsColumn
                 Spacer()
             }
             VStack(alignment: .leading, spacing: 20) {
-                progressRing
+                appleReadingDial
                     .frame(maxWidth: .infinity, alignment: .center)
                 metricsColumn
             }
@@ -63,14 +69,43 @@ public struct DailyProgressCard: View {
         .BookStrideCardStyle(cornerRadius: LayoutConstants.cardCornerRadius)
     }
     
-    private var progressRing: some View {
-        CircularProgressRing(
-            progress: progress,
-            lineWidth: 14,
-            strokeColor: isGoalMet ? BookStrideTheme.forestGreen : BookStrideTheme.forestGreenLight,
-            trackColor: BookStrideTheme.warmBeige.opacity(0.35)
-        ) {
-            VStack(spacing: 4) {
+    private var appleReadingDial: some View {
+        let clampedProgress = CGFloat(min(max(progress, 0.0), 1.0))
+        let copperHighlight = Color(red: 196/255, green: 130/255, blue: 58/255)
+        let dialGradient = AngularGradient(
+            gradient: Gradient(stops: [
+                .init(color: BookStrideTheme.forestGreen, location: 0.0),
+                .init(color: BookStrideTheme.forestGreenLight, location: 0.55),
+                .init(color: copperHighlight, location: 0.92),
+                .init(color: BookStrideTheme.forestGreen, location: 1.0)
+            ]),
+            center: .center,
+            startAngle: .degrees(-90),
+            endAngle: .degrees(270)
+        )
+        
+        return ZStack {
+            // Subtle tactile dial disc
+            Circle()
+                .fill(BookStrideTheme.warmIvory.opacity(0.65))
+                .padding(14)
+            
+            // Recessed dial track
+            Circle()
+                .stroke(BookStrideTheme.warmBeige.opacity(0.32), style: StrokeStyle(lineWidth: 15, lineCap: .round))
+            
+            // Dual-tone forest green + copper progress arc
+            Circle()
+                .trim(from: 0.0, to: clampedProgress)
+                .stroke(
+                    dialGradient,
+                    style: StrokeStyle(lineWidth: 15, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .shadow(color: copperHighlight.opacity(isGoalMet ? 0.35 : 0.16), radius: 6, x: 0, y: 2)
+                .animation(.spring(response: 0.65, dampingFraction: 0.82), value: progress)
+            
+            VStack(spacing: 3) {
                 Text(Formatters.formatPreferredDuration(seconds: todaySeconds, overrideRawStyle: durationStyleRaw))
                     .font(.system(.title3, design: .serif, weight: .bold))
                     .foregroundColor(BookStrideTheme.deepCharcoal)
@@ -81,9 +116,10 @@ public struct DailyProgressCard: View {
                     .font(.caption2)
                     .foregroundColor(BookStrideTheme.mutedSlate)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 18)
         }
-        .frame(width: 140, height: 140)
+        .padding(8)
+        .frame(width: 148, height: 148)
     }
     
     private var metricsColumn: some View {
@@ -101,6 +137,17 @@ public struct DailyProgressCard: View {
                     Text("Excellent reading discipline today.")
                         .font(.subheadline)
                         .foregroundColor(BookStrideTheme.mutedSlate)
+                } else if isTodayRestDay {
+                    HStack(spacing: 6) {
+                        Image(systemName: "leaf.fill")
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                        Text("Planned Rest Day")
+                            .font(.headline.weight(.semibold))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                    Text("Your streak is protected today—read if you feel like it.")
+                        .font(.subheadline)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
                 } else {
                     Text("\(remainingMinutes) min remaining")
                         .font(.headline.weight(.semibold))
@@ -113,7 +160,7 @@ public struct DailyProgressCard: View {
             
             Divider()
             
-            // Stat Pills (Streak & Sessions)
+            // Stat Pills (Streak, Freeze Shield, Sessions, Pages)
             HStack(spacing: 20) {
                 HStack(spacing: 8) {
                     Image(systemName: "flame.fill")
@@ -123,7 +170,7 @@ public struct DailyProgressCard: View {
                         Text("\(currentStreakDays) \(currentStreakDays == 1 ? "day" : "days")")
                             .font(.callout.weight(.bold))
                             .foregroundColor(BookStrideTheme.deepCharcoal)
-                        Text("Streak")
+                        Text(freezesAvailable > 0 ? "Streak • \(freezesAvailable) freeze" : "Streak")
                             .font(.caption2)
                             .foregroundColor(BookStrideTheme.mutedSlate)
                     }

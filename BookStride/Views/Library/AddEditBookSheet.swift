@@ -29,6 +29,7 @@ public struct AddEditBookSheet: View {
     @State private var finishDate: Date = Date()
     @State private var hasStartDate: Bool = true
     @State private var hasFinishDate: Bool = false
+    @State private var selectedTags: Set<BookTag> = []
     
     // Photo Picker
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -200,6 +201,42 @@ public struct AddEditBookSheet: View {
                     }
                 }
                 
+                // Section: Tap-Only Shelf Tags (No Typing)
+                Section(header: Text("Shelf Tags (Tap to Select)")) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                        ForEach(BookTag.allCases) { tag in
+                            let isSelected = selectedTags.contains(tag)
+                            Button {
+                                if isSelected {
+                                    selectedTags.remove(tag)
+                                } else {
+                                    selectedTags.insert(tag)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: tag.iconName)
+                                        .font(.caption2)
+                                    Text(tag.rawValue)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(isSelected ? .white : BookStrideTheme.deepCharcoal)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 8)
+                                .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.warmIvory)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                
                 // Section: Apple Books Link
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
@@ -243,7 +280,7 @@ public struct AddEditBookSheet: View {
             .onChange(of: selectedPhotoItem) { _, newItem in
                 Task {
                     if let data = try? await newItem?.loadTransferable(type: Data.self) {
-                        coverImageData = data
+                        coverImageData = CoverImageOptimizer.compressCoverData(data)
                     }
                 }
             }
@@ -268,6 +305,7 @@ public struct AddEditBookSheet: View {
         rating = book.rating ?? 0
         bookDescription = book.bookDescription ?? ""
         appleBooksLink = book.appleBooksURL ?? ""
+        selectedTags = Set(book.tags)
         
         if let start = book.startDate {
             startDate = start
@@ -331,6 +369,7 @@ public struct AddEditBookSheet: View {
             existing.rating = rating > 0 ? rating : nil
             existing.bookDescription = bookDescription.isEmpty ? nil : bookDescription
             existing.appleBooksURL = finalLink
+            existing.tags = BookTag.allCases.filter { selectedTags.contains($0) }
             existing.startDate = sDate
             existing.finishDate = fDate
             existing.updatedAt = Date()
@@ -348,7 +387,8 @@ public struct AddEditBookSheet: View {
                 finishDate: fDate,
                 rating: rating > 0 ? rating : nil,
                 bookDescription: bookDescription.isEmpty ? nil : bookDescription,
-                appleBooksURL: finalLink
+                appleBooksURL: finalLink,
+                tags: BookTag.allCases.filter { selectedTags.contains($0) }
             )
             modelContext.insert(newBook)
         }

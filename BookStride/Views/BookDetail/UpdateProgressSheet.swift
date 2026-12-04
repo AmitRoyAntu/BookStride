@@ -13,23 +13,53 @@ public struct UpdateProgressSheet: View {
     @Environment(\.modelContext) private var modelContext
     
     @Bindable var book: Book
-    @State private var pageString: String = ""
-    @State private var markAsFinished: Bool = false
+    @State private var currentPageValue: Int
+    @State private var pageString: String
+    @State private var markAsFinished: Bool
     @State private var showingError: Bool = false
     @State private var errorMessage: String = ""
     
     public init(book: Book) {
         self.book = book
-        _pageString = State(initialValue: "\(book.currentPage ?? 0)")
+        let initial = book.currentPage ?? 0
+        _currentPageValue = State(initialValue: initial)
+        _pageString = State(initialValue: "\(initial)")
         _markAsFinished = State(initialValue: book.status == .finished)
     }
     
     public var body: some View {
         NavigationStack {
             Form {
-                Section(header: Text("Book Progress")) {
+                Section(header: Text("Quick Steppers (No Typing Needed)")) {
                     HStack {
-                        Text("Current Page:")
+                        Text("Page:")
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        Spacer()
+                        Text("\(currentPageValue)")
+                            .font(.system(.title2, design: .serif, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                        if let total = book.totalPages {
+                            Text("/ \(total)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                    }
+                    
+                    QuickPageStepperControl(
+                        page: $currentPageValue,
+                        minPage: 0,
+                        maxPage: book.totalPages,
+                        compact: false
+                    ) { newVal in
+                        pageString = "\(newVal)"
+                    }
+                    .padding(.vertical, 4)
+                }
+                
+                Section(header: Text("Exact Page & Status")) {
+                    HStack {
+                        Text("Jump to Page:")
                             .foregroundColor(BookStrideTheme.deepCharcoal)
                         Spacer()
                         TextField("Page", text: $pageString)
@@ -37,16 +67,11 @@ public struct UpdateProgressSheet: View {
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 90)
-                    }
-                    
-                    if let total = book.totalPages {
-                        HStack {
-                            Text("Total Pages:")
-                                .foregroundColor(BookStrideTheme.deepCharcoal)
-                            Spacer()
-                            Text("\(total)")
-                                .foregroundColor(BookStrideTheme.mutedSlate)
-                        }
+                            .onChange(of: pageString) { _, text in
+                                if let parsed = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), parsed >= 0 {
+                                    currentPageValue = parsed
+                                }
+                            }
                     }
                     
                     Toggle("Mark as Finished", isOn: $markAsFinished)

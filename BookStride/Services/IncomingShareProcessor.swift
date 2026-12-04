@@ -83,7 +83,7 @@ public enum IncomingShareProcessor {
         let newBook = Book(
             title: bookTitle,
             author: author,
-            coverImageData: coverData,
+            coverImageData: CoverImageOptimizer.compressOptionalCoverData(coverData),
             coverColorHex: "forest",
             coverIcon: "book.closed",
             totalPages: totalPages,

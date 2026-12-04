@@ -54,6 +54,10 @@ public struct LibraryView: View {
     @State private var showingDeleteConfirmation: Bool = false
     @State private var bookForProgressUpdate: Book? = nil
     @State private var showingSessionConflictAlert: Bool = false
+    @State private var selectedTagFilter: BookTag? = nil
+    @State private var showingUpNextQueue: Bool = false
+    @State private var finishedPromptNextBook: Book? = nil
+    @State private var showingStartNextPrompt: Bool = false
     
     public init() {}
     
@@ -63,6 +67,11 @@ public struct LibraryView: View {
         // Filter by Status
         if let filter = selectedStatusFilter {
             list = list.filter { $0.status == filter }
+        }
+        
+        // Filter by Tap-Only Shelf Tag
+        if let tag = selectedTagFilter {
+            list = list.filter { $0.hasTag(tag) }
         }
         
         // Filter by Search Query
@@ -122,6 +131,40 @@ public struct LibraryView: View {
                         // Trailing Sort Menu
                         sortMenuButton
                             .padding(.trailing, 24)
+                    }
+                    
+                    // Tap-Only Tag Filters & Up Next Queue Strip
+                    HStack(spacing: 10) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                tagChip(title: "All Tags", icon: "tag", tag: nil)
+                                ForEach(BookTag.allCases) { tag in
+                                    tagChip(title: tag.rawValue, icon: tag.iconName, tag: tag)
+                                }
+                            }
+                            .padding(.leading, 24)
+                            .padding(.trailing, 8)
+                        }
+                        
+                        let wantCount = allBooks.filter { $0.status == .wantToRead }.count
+                        Button {
+                            showingUpNextQueue = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "list.number")
+                                Text("Up Next (\(wantCount))")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(BookStrideTheme.forestGreen.opacity(0.10))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 24)
                     }
                     
                     // Book Content (Grid vs Bookshelf) or Empty State
@@ -253,6 +296,29 @@ public struct LibraryView: View {
         }
         .sheet(item: $bookForProgressUpdate) { book in
             UpdateProgressSheet(book: book)
+        }
+        .sheet(isPresented: $showingUpNextQueue) {
+            UpNextQueueSheet { startedBook in
+                startReadingSession(for: startedBook)
+            }
+        }
+        .confirmationDialog(
+            "Book Completed! Start Next in Queue?",
+            isPresented: $showingStartNextPrompt,
+            titleVisibility: .visible,
+            presenting: finishedPromptNextBook
+        ) { nextBook in
+            Button("Start \"\(nextBook.title)\"") {
+                nextBook.status = .currentlyReading
+                if nextBook.startDate == nil { nextBook.startDate = Date() }
+                nextBook.queueOrder = nil
+                nextBook.updatedAt = Date()
+                try? modelContext.save()
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+            }
+            Button("Not Now", role: .cancel) {}
+        } message: { nextBook in
+            Text("Move \"\(nextBook.title)\" onto your reading desk now?")
         }
         .alert("Session in Progress", isPresented: $showingSessionConflictAlert) {
             Button("OK", role: .cancel) {}
@@ -469,6 +535,40 @@ public struct LibraryView: View {
         book.updatedAt = Date()
         try? modelContext.save()
         IncomingShareProcessor.refreshBookCache(in: modelContext)
+        
+        if let next = allBooks
+            .filter({ $0.status == .wantToRead && $0.id != book.id })
+            .sorted(by: { ($0.queueOrder ?? Int.max, $0.createdAt) < ($1.queueOrder ?? Int.max, $1.createdAt) })
+            .first {
+            finishedPromptNextBook = next
+            showingStartNextPrompt = true
+        }
+    }
+    
+    private func tagChip(title: String, icon: String, tag: BookTag?) -> some View {
+        let isSelected = selectedTagFilter == tag
+        return Button {
+            selectedTagFilter = (isSelected && tag != nil) ? nil : tag
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(isSelected ? .white : BookStrideTheme.mutedSlate)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(isSelected ? BookStrideTheme.forestGreen : BookStrideTheme.cardLight)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(BookStrideTheme.borderLight, lineWidth: isSelected ? 0 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
     }
     
     private func deleteBook(_ book: Book) {

@@ -50,8 +50,16 @@ public struct TodayDashboardView: View {
         dailyGoalMinutes * 60
     }
     
+    private var streakConfiguration: StreakConfiguration {
+        let goal = goals.first
+        return StreakConfiguration(
+            restWeekdays: goal?.restWeekdays ?? [],
+            autoFreezeEnabled: goal?.isAutoStreakFreezeEnabled ?? true
+        )
+    }
+    
     // Compute today's active seconds, pages read, and streak
-    private var todayStats: (todaySeconds: Int, todayPages: Int, sessionCountToday: Int, streakDays: Int) {
+    private var todayStats: (todaySeconds: Int, todayPages: Int, sessionCountToday: Int, streak: StreakInfo) {
         let cal = Calendar.current
         let today = Date()
         let startOfToday = cal.startOfDay(for: today)
@@ -92,10 +100,11 @@ public struct TodayDashboardView: View {
             dailyTotals: dailyTotals,
             dailyGoalMinutes: dailyGoalMinutes,
             today: today,
-            calendar: cal
+            calendar: cal,
+            configuration: streakConfiguration
         )
         
-        return (todayTotal, todayPages, todaySessions, streak.currentStreak)
+        return (todayTotal, todayPages, todaySessions, streak)
     }
     
     private var yearlyChallengeProgress: YearlyChallengeProgress? {
@@ -131,8 +140,24 @@ public struct TodayDashboardView: View {
         allBooks.filter { $0.status == .currentlyReading }
     }
     
+    private var upNextBook: Book? {
+        allBooks
+            .filter { $0.status == .wantToRead }
+            .sorted {
+                let q1 = $0.queueOrder ?? Int.max
+                let q2 = $1.queueOrder ?? Int.max
+                if q1 != q2 { return q1 < q2 }
+                return $0.createdAt < $1.createdAt
+            }
+            .first
+    }
+    
+    private var completedSessions: [ReadingSession] {
+        allSessions.filter { $0.status == .completed }
+    }
+    
     private var recentSessions: [ReadingSession] {
-        Array(allSessions.filter { $0.status == .completed }.prefix(3))
+        Array(completedSessions.prefix(3))
     }
     
     private var activeBook: Book? {
@@ -148,14 +173,52 @@ public struct TodayDashboardView: View {
                     activeSessionBanner
                 }
                 
-                // 1. Daily Progress & Streaks Card
+                // 0. Desk Podium Centerpiece (Upright Book + Quick Bookmark Steppers + Pace ETA)
+                if !allBooks.isEmpty {
+                    DeskPodiumView(
+                        currentlyReadingBooks: currentlyReadingBooks,
+                        upNextBook: upNextBook,
+                        allCompletedSessions: completedSessions,
+                        dailyGoalMinutes: dailyGoalMinutes,
+                        activeBookId: timerService.activeState?.bookId,
+                        isTimerRunning: timerService.isRunning,
+                        onQuickPageDelta: { book, delta in
+                            applyQuickPageDelta(to: book, delta: delta)
+                        },
+                        onStartOrResumeSession: { book in
+                            if timerService.activeState?.bookId == book.id {
+                                showingActiveSessionModal = true
+                            } else if timerService.activeState == nil {
+                                startNewSession(book: book, startPage: book.currentPage)
+                            } else {
+                                showingActiveSessionModal = true
+                            }
+                        },
+                        onStartUpNextBook: { nextBook in
+                            nextBook.status = .currentlyReading
+                            if nextBook.startDate == nil { nextBook.startDate = Date() }
+                            nextBook.queueOrder = nil
+                            nextBook.updatedAt = Date()
+                            try? modelContext.save()
+                            IncomingShareProcessor.refreshBookCache(in: modelContext)
+                            startNewSession(book: nextBook, startPage: nextBook.currentPage)
+                        },
+                        onPickAnotherBook: {
+                            showingBookPicker = true
+                        }
+                    )
+                }
+                
+                // 1. Apple-Style Minimalist Reading Dial & Streaks Card
                 DailyProgressCard(
                     todaySeconds: todayStats.todaySeconds,
                     goalSeconds: dailyGoalSeconds,
                     sessionCountToday: todayStats.sessionCountToday,
-                    currentStreakDays: todayStats.streakDays,
+                    currentStreakDays: todayStats.streak.currentStreak,
                     dailyPagesToday: todayStats.todayPages,
-                    dailyPagesGoal: goals.first?.dailyPages
+                    dailyPagesGoal: goals.first?.dailyPages,
+                    freezesAvailable: todayStats.streak.freezesAvailable,
+                    isTodayRestDay: todayStats.streak.isTodayRestDay
                 )
                 
                 // 1b. First-Run Quick Start (when library is empty)
@@ -248,6 +311,17 @@ public struct TodayDashboardView: View {
         .onAppear {
             IncomingShareProcessor.reconcileExternalUpdates(modelContext: modelContext)
             syncTodayProgress()
+            if timerService.shouldOpenTimerModal {
+                showingActiveSessionModal = true
+                timerService.shouldOpenTimerModal = false
+            } else if timerService.shouldTriggerBookPicker {
+                if timerService.activeState != nil {
+                    showingActiveSessionModal = true
+                } else {
+                    showingBookPicker = true
+                }
+                timerService.shouldTriggerBookPicker = false
+            }
         }
         .onChange(of: todayStats.todaySeconds) { _, _ in
             syncTodayProgress()
@@ -275,8 +349,27 @@ public struct TodayDashboardView: View {
             todaySeconds: todayStats.todaySeconds,
             dailyGoalSeconds: dailyGoalSeconds,
             sessionCountToday: todayStats.sessionCountToday,
-            currentStreakDays: todayStats.streakDays
+            currentStreakDays: todayStats.streak.currentStreak
         )
+    }
+    
+    private func applyQuickPageDelta(to book: Book, delta: Int) {
+        let current = book.currentPage ?? 0
+        var updated = max(0, current + delta)
+        if let total = book.totalPages {
+            updated = min(total, updated)
+        }
+        guard updated != current else { return }
+        book.currentPage = updated
+        if let total = book.totalPages, updated >= total {
+            book.status = .finished
+            if book.finishDate == nil {
+                book.finishDate = Date()
+            }
+        }
+        book.updatedAt = Date()
+        try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
     }
     
     // MARK: - Subviews

@@ -17,6 +17,8 @@ public enum StreakCalculationServiceTests {
         testLongestStreakAcrossHistoricalGaps()
         testUnnormalizedDatesInDailyTotals()
         testEmptyHistoryStreak()
+        testPlannedRestDaysPreserveStreak()
+        testAutoStreakFreezeEarnedAndUsed()
         print("✅ StreakCalculationServiceTests passed successfully.\n")
     }
     
@@ -178,6 +180,66 @@ public enum StreakCalculationServiceTests {
         assert(streak.currentStreak == 0, "Empty history must have streak 0")
         assert(streak.longestStreak == 0, "Empty history must have longest streak 0")
         assert(!streak.isTodayCompleted, "Empty history should not have today completed")
+    }
+    
+    private static func testPlannedRestDaysPreserveStreak() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        
+        // Pick a known Friday (weekday 6) as today, Thursday (5) missed? Let's construct explicit dates.
+        // 2026-12-04 is a Friday (weekday == 6)
+        let components = DateComponents(year: 2026, month: 12, day: 5) // Saturday (7)
+        let today = cal.startOfDay(for: cal.date(from: components)!)
+        let friday = cal.date(byAdding: .day, value: -1, to: today)! // weekday == 6
+        let thursday = cal.date(byAdding: .day, value: -2, to: today)! // weekday == 5
+        let wednesday = cal.date(byAdding: .day, value: -3, to: today)! // weekday == 4
+        
+        let dailyTotals: [Date: Int] = [
+            wednesday: 1800,
+            thursday: 1800,
+            // Friday intentionally skipped (planned rest day)
+            today: 1800
+        ]
+        
+        let config = StreakConfiguration(restWeekdays: [cal.component(.weekday, from: friday)], autoFreezeEnabled: false)
+        let streak = StreakCalculationService.calculateStreak(
+            dailyTotals: dailyTotals,
+            dailyGoalMinutes: 30,
+            today: today,
+            calendar: cal,
+            configuration: config
+        )
+        assert(streak.currentStreak == 3, "Planned rest day on Friday should preserve 3-day reading streak, got \(streak.currentStreak)")
+    }
+    
+    private static func testAutoStreakFreezeEarnedAndUsed() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        
+        let today = cal.startOfDay(for: Date(timeIntervalSince1970: 1700000000))
+        var dailyTotals: [Date: Int] = [:]
+        // Read days -7, -6, -5, -4, -3 (5 consecutive days -> earns 1 freeze!)
+        for offset in -7 ... -3 {
+            let d = cal.date(byAdding: .day, value: offset, to: today)!
+            dailyTotals[d] = 1800
+        }
+        // Missed day -2 (unplanned gap bridged by the 1 earned freeze!)
+        // Read day -1 and today
+        dailyTotals[cal.date(byAdding: .day, value: -1, to: today)!] = 1800
+        dailyTotals[today] = 1800
+        
+        let config = StreakConfiguration(restWeekdays: [], autoFreezeEnabled: true, freezeEarnInterval: 5, maxBankedFreezes: 2)
+        let streak = StreakCalculationService.calculateStreak(
+            dailyTotals: dailyTotals,
+            dailyGoalMinutes: 30,
+            today: today,
+            calendar: cal,
+            configuration: config
+        )
+        
+        assert(streak.currentStreak == 7, "5 days + bridged missed day + 2 more days = 7 reading days, got \(streak.currentStreak)")
+        assert(streak.freezesUsed == 1, "Should have used 1 earned freeze, got \(streak.freezesUsed)")
+        assert(streak.freezesAvailable == 0, "Remaining banked freezes should be 0, got \(streak.freezesAvailable)")
     }
 }
 

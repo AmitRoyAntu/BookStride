@@ -6,11 +6,6 @@
 //
 
 import Foundation
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 public enum DataTransferError: LocalizedError {
     case invalidJSON
@@ -337,38 +332,18 @@ public enum DataExportService {
     
     // MARK: - Cover Compression & Markdown Journal Export
     
-    /// Compresses oversized book cover artwork before embedding into JSON backups so backup files remain compact.
-    public static func normalizedBackupCoverData(_ data: Data?, maxBytes: Int = 180_000) -> Data? {
+    /// Compresses oversized book cover artwork before embedding into JSON backups so backup files remain compact across devices.
+    public static func normalizedBackupCoverData(_ data: Data?, maxBytes: Int = 90_000) -> Data? {
         guard let data, !data.isEmpty else { return nil }
         if data.count <= maxBytes {
-            return data
+            return CoverImageOptimizer.compressCoverData(data)
         }
-        
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) {
-            let maxDimension: CGFloat = 480
-            let scale = min(1.0, maxDimension / max(image.size.width, image.size.height))
-            let targetSize = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
-            let renderer = UIGraphicsImageRenderer(size: targetSize)
-            let resized = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: targetSize))
-            }
-            if let compressed = resized.jpegData(compressionQuality: 0.72), compressed.count <= maxBytes {
-                return compressed
-            }
-            return resized.jpegData(compressionQuality: 0.5)
+        let standard = CoverImageOptimizer.compressCoverData(data, maxDimension: 420, quality: 0.72)
+        if standard.count <= maxBytes {
+            return standard
         }
-        #elseif canImport(AppKit)
-        if let image = NSImage(data: data),
-           let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff) {
-            if let compressed = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.65]) {
-                return compressed
-            }
-        }
-        #endif
-        
-        return data
+        let compact = CoverImageOptimizer.compressCoverData(data, maxDimension: 320, quality: 0.55)
+        return compact.count < standard.count ? compact : standard
     }
     
     /// Formats journal entries (and optional book headers) as clean Markdown suitable for Obsidian, Notion, or Notes.

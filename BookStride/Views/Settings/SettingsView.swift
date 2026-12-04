@@ -24,6 +24,8 @@ public struct SettingsView: View {
     @State private var hasDailyPagesGoal: Bool = false
     @State private var yearlyBooks: Int = 25
     @State private var hasYearlyBooksGoal: Bool = true
+    @State private var restWeekdays: Set<Int> = []
+    @State private var autoStreakFreezeEnabled: Bool = true
     
     // Display Preferences
     @AppStorage(Formatters.preferredDurationStyleKey) private var preferredDurationStyle: String = "full"
@@ -210,6 +212,61 @@ public struct SettingsView: View {
                 }
                 .padding(.leading, 8)
             }
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Planned Rest Days (Preserve Streak)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                
+                Text("Tap days you normally take off so your reading streak pauses instead of resetting.")
+                    .font(.caption)
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                
+                HStack(spacing: 6) {
+                    ForEach(1...7, id: \.self) { weekday in
+                        let isRest = restWeekdays.contains(weekday)
+                        Button {
+                            if isRest {
+                                restWeekdays.remove(weekday)
+                            } else {
+                                restWeekdays.insert(weekday)
+                            }
+                            saveGoals()
+                        } label: {
+                            Text(shortWeekdaySymbol(weekday))
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(isRest ? .white : BookStrideTheme.deepCharcoal)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(isRest ? BookStrideTheme.forestGreen : BookStrideTheme.warmIvory)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(BookStrideTheme.borderLight, lineWidth: isRest ? 0 : 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
+            Toggle(isOn: $autoStreakFreezeEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Automatic Streak Freeze")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                    Text("Earn 1 freeze pass every 5 consecutive reading days (max 2).")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                }
+            }
+            .onChange(of: autoStreakFreezeEnabled) { _, _ in saveGoals() }
         }
     }
     
@@ -240,7 +297,7 @@ public struct SettingsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(BookStrideTheme.deepCharcoal)
                 
-                Text("• A calendar day qualifies for your streak once your active reading reaches your daily goal (\(dailyMinutes) min).\n• While today is underway, an active streak from yesterday is never prematurely broken.\n• Paused intervals are strictly deducted from active time.\n• Sessions crossing local midnight credit their active minutes to the respective calendar days.")
+                Text("• A calendar day qualifies for your streak once your active reading reaches your daily goal (\(dailyMinutes) min).\n• While today is underway, an active streak from yesterday is never prematurely broken.\n• Planned rest days preserve your streak automatically, and Streak Freezes (earned every 5 qualifying days) protect 1 unplanned missed day.\n• Paused intervals are strictly deducted, and sessions crossing midnight credit minutes to their respective days.")
                     .font(.caption)
                     .foregroundColor(BookStrideTheme.mutedSlate)
                     .lineSpacing(4)
@@ -415,6 +472,11 @@ public struct SettingsView: View {
                         .foregroundColor(BookStrideTheme.mutedSlate)
                 }
             }
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
+            storageOptimizerRow
         }
         .confirmationDialog("Restore Latest Auto-Backup?", isPresented: $showingRestoreAutoBackupConfirmation, titleVisibility: .visible) {
             Button("Restore Latest Backup") {
@@ -433,7 +495,7 @@ public struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Save your complete BookStride library, reading history, and journal notes to a JSON file.")
+            Text("Save your complete BookStride library (including compressed cover artwork), reading history, and journal notes to a JSON file to share with another device.")
         }
         .confirmationDialog("Export Spreadsheets", isPresented: $showingCSVExportDialog, titleVisibility: .visible) {
             Button("Save to Files (iCloud / Local)") {
@@ -587,6 +649,8 @@ public struct SettingsView: View {
         } else {
             hasYearlyBooksGoal = false
         }
+        restWeekdays = g.restWeekdays
+        autoStreakFreezeEnabled = g.isAutoStreakFreezeEnabled
     }
     
     private func saveGoals() {
@@ -594,9 +658,73 @@ public struct SettingsView: View {
         g.dailyMinutes = dailyMinutes
         g.dailyPages = hasDailyPagesGoal ? dailyPages : nil
         g.yearlyBookTarget = hasYearlyBooksGoal ? yearlyBooks : nil
+        g.restWeekdays = restWeekdays
+        g.isAutoStreakFreezeEnabled = autoStreakFreezeEnabled
         g.updatedAt = Date()
         try? modelContext.save()
         IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
+    }
+    
+    private func shortWeekdaySymbol(_ weekday: Int) -> String {
+        let symbols = Calendar.current.veryShortWeekdaySymbols
+        let index = max(0, min(symbols.count - 1, weekday - 1))
+        return symbols[index]
+    }
+    
+    @ViewBuilder
+    private var storageOptimizerRow: some View {
+        let footprint = CoverImageOptimizer.calculateStorageFootprint(
+            coverSizes: allBooks.compactMap { $0.coverImageData?.count },
+            backupsDirectory: DataExportService.localBackupsDirectory
+        )
+        
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("iPad Storage Footprint")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                    Text("Covers: \(CoverImageOptimizer.formatByteCount(footprint.coverBytes)) (\(footprint.totalCovers)) • Backups: \(CoverImageOptimizer.formatByteCount(footprint.backupBytes))")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                }
+                Spacer()
+                Button(footprint.oversizedCovers > 0 ? "Compact (\(footprint.oversizedCovers))" : "Compacted") {
+                    compactLibraryCovers()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(footprint.oversizedCovers > 0 ? .white : BookStrideTheme.forestGreen)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(footprint.oversizedCovers > 0 ? BookStrideTheme.forestGreen : BookStrideTheme.forestGreen.opacity(0.10))
+                .clipShape(Capsule())
+                .buttonStyle(.plain)
+                .disabled(footprint.oversizedCovers == 0)
+            }
+        }
+    }
+    
+    private func compactLibraryCovers() {
+        var bytesSaved: Int64 = 0
+        var compactedCount = 0
+        for book in allBooks {
+            guard let original = book.coverImageData else { continue }
+            let compressed = CoverImageOptimizer.compressCoverData(original)
+            if compressed.count < original.count {
+                bytesSaved += Int64(original.count - compressed.count)
+                book.coverImageData = compressed
+                book.updatedAt = Date()
+                compactedCount += 1
+            }
+        }
+        if compactedCount > 0 {
+            try? modelContext.save()
+        }
+        importErrorMessage = nil
+        importSuccessMessage = compactedCount > 0
+            ? "Compacted \(compactedCount) book \(compactedCount == 1 ? "cover" : "covers"), freeing \(CoverImageOptimizer.formatByteCount(bytesSaved)) of local storage."
+            : "All book covers are already optimized for minimal storage."
+        showingAlert = true
     }
     
     private func loadReminderState() {
@@ -693,15 +821,15 @@ public struct SettingsView: View {
         #endif
     }
     
-    private func prepareJSONBackupExport() {
-        let bookDTOs = allBooks.map { b in
+    private func makeExportBookDTOs(includeCovers: Bool) -> [BookDTO] {
+        allBooks.map { b in
             BookDTO(
                 id: b.id,
                 title: b.title,
                 author: b.author,
                 coverColorHex: b.coverColorHex,
                 coverIcon: b.coverIcon,
-                coverImageData: DataExportService.normalizedBackupCoverData(b.coverImageData),
+                coverImageData: includeCovers ? DataExportService.normalizedBackupCoverData(b.coverImageData) : nil,
                 totalPages: b.totalPages,
                 currentPage: b.currentPage,
                 status: b.statusRawValue,
@@ -712,10 +840,16 @@ public struct SettingsView: View {
                 appleBooksURL: b.appleBooksURL,
                 importedFileName: b.importedFileName,
                 sourceFormat: b.sourceFormatRawValue,
+                queueOrder: b.queueOrder,
+                tagsRawValue: b.tagsRawValue,
                 createdAt: b.createdAt,
                 updatedAt: b.updatedAt
             )
         }
+    }
+    
+    private func prepareJSONBackupExport() {
+        let bookDTOs = makeExportBookDTOs(includeCovers: true)
         
         let sessionDTOs = allSessions.map { s in
             ReadingSessionDTO(
@@ -750,7 +884,9 @@ public struct SettingsView: View {
         let goalDTO = ReadingGoalDTO(
             dailyMinutes: dailyMinutes,
             dailyPages: hasDailyPagesGoal ? dailyPages : nil,
-            yearlyBookTarget: hasYearlyBooksGoal ? yearlyBooks : nil
+            yearlyBookTarget: hasYearlyBooksGoal ? yearlyBooks : nil,
+            restWeekdaysRaw: ReadingGoal.encodeWeekdays(restWeekdays),
+            autoStreakFreezeEnabled: autoStreakFreezeEnabled
         )
         
         let package = BookStrideBackupPackage(
@@ -774,28 +910,7 @@ public struct SettingsView: View {
     }
     
     private func prepareCSVSpreadsheetsExport() {
-        let bookDTOs = allBooks.map { b in
-            BookDTO(
-                id: b.id,
-                title: b.title,
-                author: b.author,
-                coverColorHex: b.coverColorHex,
-                coverIcon: b.coverIcon,
-                coverImageData: DataExportService.normalizedBackupCoverData(b.coverImageData),
-                totalPages: b.totalPages,
-                currentPage: b.currentPage,
-                status: b.statusRawValue,
-                startDate: b.startDate,
-                finishDate: b.finishDate,
-                rating: b.rating,
-                bookDescription: b.bookDescription,
-                appleBooksURL: b.appleBooksURL,
-                importedFileName: b.importedFileName,
-                sourceFormat: b.sourceFormatRawValue,
-                createdAt: b.createdAt,
-                updatedAt: b.updatedAt
-            )
-        }
+        let bookDTOs = makeExportBookDTOs(includeCovers: false)
         
         let sessionDTOs = allSessions.map { s in
             ReadingSessionDTO(
@@ -947,7 +1062,7 @@ public struct SettingsView: View {
                         existing.coverColorHex = bDTO.coverColorHex
                         existing.coverIcon = bDTO.coverIcon
                         if let coverData = bDTO.coverImageData {
-                            existing.coverImageData = coverData
+                            existing.coverImageData = CoverImageOptimizer.compressCoverData(coverData)
                         }
                         existing.totalPages = bDTO.totalPages
                         existing.currentPage = bDTO.currentPage
@@ -959,13 +1074,15 @@ public struct SettingsView: View {
                         existing.appleBooksURL = bDTO.appleBooksURL
                         existing.importedFileName = bDTO.importedFileName
                         existing.sourceFormatRawValue = bDTO.sourceFormat
+                        existing.queueOrder = bDTO.queueOrder
+                        existing.tagsRawValue = bDTO.tagsRawValue
                         existing.updatedAt = bDTO.updatedAt
                     } else {
                         let newBook = Book(
                             id: bDTO.id,
                             title: bDTO.title,
                             author: bDTO.author,
-                            coverImageData: bDTO.coverImageData,
+                            coverImageData: CoverImageOptimizer.compressOptionalCoverData(bDTO.coverImageData),
                             coverColorHex: bDTO.coverColorHex,
                             coverIcon: bDTO.coverIcon,
                             totalPages: bDTO.totalPages,
@@ -978,6 +1095,8 @@ public struct SettingsView: View {
                             appleBooksURL: bDTO.appleBooksURL,
                             importedFileName: bDTO.importedFileName,
                             sourceFormat: BookSourceFormat(rawValue: bDTO.sourceFormat ?? "Manual") ?? .manual,
+                            queueOrder: bDTO.queueOrder,
+                            tags: BookTag.decodeList(from: bDTO.tagsRawValue),
                             createdAt: bDTO.createdAt,
                             updatedAt: bDTO.updatedAt
                         )
@@ -1063,6 +1182,12 @@ public struct SettingsView: View {
                     activeGoal.dailyMinutes = gDTO.dailyMinutes
                     activeGoal.dailyPages = gDTO.dailyPages
                     activeGoal.yearlyBookTarget = gDTO.yearlyBookTarget
+                    if let rw = gDTO.restWeekdaysRaw {
+                        activeGoal.restWeekdaysRaw = rw
+                    }
+                    if let freeze = gDTO.autoStreakFreezeEnabled {
+                        activeGoal.autoStreakFreezeEnabled = freeze
+                    }
                 }
                 
                 try modelContext.save()

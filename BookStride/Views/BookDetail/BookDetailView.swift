@@ -16,6 +16,7 @@ public struct BookDetailView: View {
     
     @Bindable var book: Book
     @Query private var goals: [ReadingGoal]
+    @Query private var allSessions: [ReadingSession]
     
     @AppStorage(Formatters.preferredDurationStyleKey) private var durationStyleRaw: String = "full"
     @State private var showingEditSheet: Bool = false
@@ -51,7 +52,7 @@ public struct BookDetailView: View {
     }
     
     private var bookForecast: ReadingForecast {
-        book.forecast(dailyReadingMinutes: dailyGoalMinutes)
+        book.forecast(dailyReadingMinutes: dailyGoalMinutes, fallbackSessions: allSessions)
     }
     
     private var estimatedCompletionString: String? {
@@ -334,6 +335,32 @@ public struct BookDetailView: View {
                     Text("by \(book.author)")
                         .font(.title3.weight(.medium))
                         .foregroundColor(BookStrideTheme.mutedSlate)
+                }
+                
+                if !book.tags.isEmpty || bookForecast.compactTimeLeftBadge != nil {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if let etaBadge = bookForecast.compactTimeLeftBadge {
+                                Label(etaBadge, systemImage: "hourglass")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(BookStrideTheme.forestGreen)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(BookStrideTheme.forestGreen.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            
+                            ForEach(book.tags) { tag in
+                                Label(tag.rawValue, systemImage: tag.iconName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(BookStrideTheme.mutedSlate)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(BookStrideTheme.warmBeige.opacity(0.32))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
                 }
                 
                 Spacer()

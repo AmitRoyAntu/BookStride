@@ -26,6 +26,8 @@ public final class Book {
     public var appleBooksURL: String?
     public var importedFileName: String?
     public var sourceFormatRawValue: String? = BookSourceFormat.manual.rawValue
+    public var queueOrder: Int?
+    public var tagsRawValue: String?
     public var createdAt: Date = Date()
     public var updatedAt: Date = Date()
     
@@ -52,6 +54,8 @@ public final class Book {
         appleBooksURL: String? = nil,
         importedFileName: String? = nil,
         sourceFormat: BookSourceFormat = .manual,
+        queueOrder: Int? = nil,
+        tags: [BookTag] = [],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -71,8 +75,19 @@ public final class Book {
         self.appleBooksURL = appleBooksURL
         self.importedFileName = importedFileName
         self.sourceFormatRawValue = sourceFormat.rawValue
+        self.queueOrder = queueOrder
+        self.tagsRawValue = BookTag.encodeList(tags)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+    
+    public var tags: [BookTag] {
+        get { BookTag.decodeList(from: tagsRawValue) }
+        set { tagsRawValue = BookTag.encodeList(newValue) }
+    }
+    
+    public func hasTag(_ tag: BookTag) -> Bool {
+        tags.contains(tag)
     }
     
     public var sourceFormat: BookSourceFormat {
@@ -141,27 +156,34 @@ public final class Book {
     }
     
     /// Generates a comprehensive reading forecast using ReadingForecastService.
-    public func forecast(dailyReadingMinutes: Int = 30) -> ReadingForecast {
-        let sessionDTOs = sessions.map { s in
-            ReadingSessionDTO(
-                id: s.id,
-                bookId: s.book?.id,
-                startedAt: s.startedAt,
-                endedAt: s.endedAt,
-                status: s.statusRawValue,
-                accumulatedActiveSeconds: s.accumulatedActiveSeconds,
-                pausedDurationSeconds: s.pausedDurationSeconds,
-                startPage: s.startPage,
-                endPage: s.endPage,
-                notes: s.notes
-            )
-        }
+    public func forecast(
+        dailyReadingMinutes: Int = 30,
+        fallbackSessions: [ReadingSession] = []
+    ) -> ReadingForecast {
+        let sessionDTOs = sessions.map { Self.mapSessionDTO($0) }
+        let fallbackDTOs = fallbackSessions.map { Self.mapSessionDTO($0) }
         return ReadingForecastService.forecastBookCompletion(
             currentPage: currentPage,
             totalPages: totalPages,
             isFinished: status == .finished,
             sessions: sessionDTOs,
+            fallbackSessions: fallbackDTOs,
             dailyReadingMinutes: dailyReadingMinutes
+        )
+    }
+    
+    private static func mapSessionDTO(_ s: ReadingSession) -> ReadingSessionDTO {
+        ReadingSessionDTO(
+            id: s.id,
+            bookId: s.book?.id,
+            startedAt: s.startedAt,
+            endedAt: s.endedAt,
+            status: s.statusRawValue,
+            accumulatedActiveSeconds: s.accumulatedActiveSeconds,
+            pausedDurationSeconds: s.pausedDurationSeconds,
+            startPage: s.startPage,
+            endPage: s.endPage,
+            notes: s.notes
         )
     }
     

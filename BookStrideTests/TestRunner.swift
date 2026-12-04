@@ -29,6 +29,7 @@ struct TestRunner {
         AppleEcosystemIntegrationTests.runAllTests()
         QuoteScannerTests.runAll()
         QuoteCardTests.runAllTests()
+        DeskAndStorageEnhancementsTests.runAllTests()
         
         let elapsed = Date().timeIntervalSince(startTime)
         let formattedTime = String(format: "%.3f", elapsed)

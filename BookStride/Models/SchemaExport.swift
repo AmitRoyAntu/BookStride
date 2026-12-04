@@ -24,6 +24,8 @@ public struct BookDTO: Codable, Identifiable, Equatable {
     public var appleBooksURL: String?
     public var importedFileName: String?
     public var sourceFormat: String?
+    public var queueOrder: Int?
+    public var tagsRawValue: String?
     public var createdAt: Date
     public var updatedAt: Date
     
@@ -44,6 +46,8 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         appleBooksURL: String? = nil,
         importedFileName: String? = nil,
         sourceFormat: String? = "manual",
+        queueOrder: Int? = nil,
+        tagsRawValue: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -63,6 +67,8 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         self.appleBooksURL = appleBooksURL
         self.importedFileName = importedFileName
         self.sourceFormat = sourceFormat
+        self.queueOrder = queueOrder
+        self.tagsRawValue = tagsRawValue
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -85,6 +91,8 @@ public struct BookDTO: Codable, Identifiable, Equatable {
         self.appleBooksURL = try container.decodeIfPresent(String.self, forKey: .appleBooksURL)
         self.importedFileName = try container.decodeIfPresent(String.self, forKey: .importedFileName)
         self.sourceFormat = try container.decodeIfPresent(String.self, forKey: .sourceFormat) ?? "manual"
+        self.queueOrder = try container.decodeIfPresent(Int.self, forKey: .queueOrder)
+        self.tagsRawValue = try container.decodeIfPresent(String.self, forKey: .tagsRawValue)
         self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
@@ -163,11 +171,21 @@ public struct ReadingGoalDTO: Codable, Equatable {
     public var dailyMinutes: Int
     public var dailyPages: Int?
     public var yearlyBookTarget: Int?
+    public var restWeekdaysRaw: String?
+    public var autoStreakFreezeEnabled: Bool?
     
-    public init(dailyMinutes: Int = 30, dailyPages: Int? = nil, yearlyBookTarget: Int? = nil) {
+    public init(
+        dailyMinutes: Int = 30,
+        dailyPages: Int? = nil,
+        yearlyBookTarget: Int? = nil,
+        restWeekdaysRaw: String? = nil,
+        autoStreakFreezeEnabled: Bool? = nil
+    ) {
         self.dailyMinutes = dailyMinutes
         self.dailyPages = dailyPages
         self.yearlyBookTarget = yearlyBookTarget
+        self.restWeekdaysRaw = restWeekdaysRaw
+        self.autoStreakFreezeEnabled = autoStreakFreezeEnabled
     }
     
     public init(from decoder: Decoder) throws {
@@ -175,6 +193,8 @@ public struct ReadingGoalDTO: Codable, Equatable {
         self.dailyMinutes = try container.decodeIfPresent(Int.self, forKey: .dailyMinutes) ?? 30
         self.dailyPages = try container.decodeIfPresent(Int.self, forKey: .dailyPages)
         self.yearlyBookTarget = try container.decodeIfPresent(Int.self, forKey: .yearlyBookTarget)
+        self.restWeekdaysRaw = try container.decodeIfPresent(String.self, forKey: .restWeekdaysRaw)
+        self.autoStreakFreezeEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoStreakFreezeEnabled)
     }
 }
 

@@ -70,7 +70,13 @@ struct BookStrideApp: App {
         }
         .modelContainer(container)
         .commands {
-            SidebarCommands()
+            CommandGroup(replacing: .sidebar) {
+                Button("Toggle Navigation Bar") {
+                    let current = UserDefaults.standard.bool(forKey: "BookStride_isSidebarCollapsed")
+                    UserDefaults.standard.set(!current, forKey: "BookStride_isSidebarCollapsed")
+                }
+                .keyboardShortcut("\\", modifiers: [.command])
+            }
             CommandMenu("Reading Timer") {
                 Button("Start Reading Session...") {
                     if ReadingTimerService.shared.activeState == nil {
@@ -143,6 +149,8 @@ struct BookStrideApp: App {
                     appleBooksURL: b.appleBooksURL,
                     importedFileName: b.importedFileName,
                     sourceFormat: b.sourceFormatRawValue,
+                    queueOrder: b.queueOrder,
+                    tagsRawValue: b.tagsRawValue,
                     createdAt: b.createdAt,
                     updatedAt: b.updatedAt
                 )
@@ -170,7 +178,9 @@ struct BookStrideApp: App {
                 goalDTO = ReadingGoalDTO(
                     dailyMinutes: activeG.dailyMinutes,
                     dailyPages: activeG.dailyPages,
-                    yearlyBookTarget: activeG.yearlyBookTarget
+                    yearlyBookTarget: activeG.yearlyBookTarget,
+                    restWeekdaysRaw: activeG.restWeekdaysRaw,
+                    autoStreakFreezeEnabled: activeG.autoStreakFreezeEnabled
                 )
             } else {
                 goalDTO = ReadingGoalDTO(dailyMinutes: 30, dailyPages: nil, yearlyBookTarget: nil)
