@@ -2,7 +2,7 @@
 //  WeeklyTrendChart.swift
 //  BookStride
 //
-//  Swift Charts area and line chart displaying weekly reading momentum.
+//  Interactive Swift Charts area and line chart displaying weekly reading momentum.
 //
 
 import SwiftUI
@@ -11,19 +11,39 @@ import Charts
 public struct WeeklyTrendChart: View {
     public var points: [WeeklyReadingPoint]
     
+    @State private var selectedWeekLabel: String? = nil
+    
     public init(points: [WeeklyReadingPoint]) {
         self.points = points
     }
     
+    private var selectedPoint: WeeklyReadingPoint? {
+        guard let selectedWeekLabel else { return nil }
+        return points.first { $0.label == selectedWeekLabel }
+    }
+    
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Weekly Trend")
-                    .font(.system(.headline, design: .serif, weight: .bold))
-                    .foregroundColor(BookStrideTheme.deepCharcoal)
-                Text("Total reading minutes per week over past 8 weeks")
-                    .font(.caption)
-                    .foregroundColor(BookStrideTheme.mutedSlate)
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Weekly Trend")
+                        .font(.system(.headline, design: .serif, weight: .bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                    Text("Tap or scrub weekly reading minutes")
+                        .font(.caption)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                }
+                
+                Spacer()
+                
+                if let active = selectedPoint {
+                    Text("\(active.label) • \(Int(active.minutes.rounded()))m")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .BookStrideSurface(.inset, cornerRadius: 10)
+                }
             }
             
             if points.allSatisfy({ $0.minutes == 0 }) {
@@ -34,6 +54,12 @@ public struct WeeklyTrendChart: View {
                     .frame(maxWidth: .infinity)
             } else {
                 Chart {
+                    if let active = selectedPoint {
+                        RuleMark(x: .value("Week", active.label))
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            .foregroundStyle(BookStrideTheme.streakAmber.opacity(0.7))
+                    }
+                    
                     ForEach(points) { point in
                         AreaMark(
                             x: .value("Week", point.label),
@@ -56,14 +82,16 @@ public struct WeeklyTrendChart: View {
                         .lineStyle(StrokeStyle(lineWidth: 2.5))
                         .interpolationMethod(.monotone)
                         
+                        let isSelected = selectedPoint?.id == point.id
                         PointMark(
                             x: .value("Week", point.label),
                             y: .value("Minutes", point.minutes)
                         )
-                        .foregroundStyle(BookStrideTheme.forestGreen)
-                        .symbolSize(36)
+                        .foregroundStyle(isSelected ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                        .symbolSize(isSelected ? 80 : 36)
                     }
                 }
+                .chartXSelection(value: $selectedWeekLabel)
                 .chartYAxis {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
@@ -77,10 +105,10 @@ public struct WeeklyTrendChart: View {
                     }
                 }
                 .frame(height: 200)
+                .animation(BookStrideMotion.snappy, value: points.map(\.minutes))
             }
         }
         .padding(20)
-        .BookStrideCardStyle()
+        .BookStrideSurface(.standard, cornerRadius: 16)
     }
 }
-

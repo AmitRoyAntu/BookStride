@@ -32,6 +32,7 @@ public struct BookDetailView: View {
     @State private var showingMarkdownShareSheet: Bool = false
     @State private var markdownExportMessage: String? = nil
     @State private var showingMarkdownExportAlert: Bool = false
+    @State private var selectedActivityDate: Date? = nil
     
     public init(book: Book) {
         self.book = book
@@ -58,6 +59,17 @@ public struct BookDetailView: View {
     private var estimatedCompletionString: String? {
         guard let date = bookForecast.estimatedCompletionDate else { return nil }
         return Formatters.formatDate(date, style: .mediumDate)
+    }
+    
+    private var coverAccentColor: Color {
+        BookStrideTheme.bookCoverColors[book.coverColorHex] ?? BookStrideTheme.forestGreen
+    }
+    
+    private var selectedActivityPoint: DailyBookActivity? {
+        guard let selected = selectedActivityDate else { return nil }
+        return dailyActivityPoints.first {
+            Calendar.current.isDate($0.date, inSameDayAs: selected)
+        }
     }
     
     private struct DailyBookActivity: Identifiable {
@@ -101,45 +113,56 @@ public struct BookDetailView: View {
     }
     
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                // 1. Hero Book Banner
-                heroHeader
-                
-                // 2. Action Controls
-                actionControls
-                
-                // 3. Reading Progress & Speed Insights
-                progressAndInsightsSection
-                
-                // 4. Book Analytics Grid
-                bookAnalyticsSection
-                
-                // 5. Reading Activity Over Time Chart
-                activityOverTimeSection
-                
-                // 6. Book Description
-                if let desc = book.bookDescription, !desc.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SectionHeaderView(title: "About the Book")
-                        Text(desc)
-                            .font(.body)
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                            .lineSpacing(4)
-                            .padding()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .BookStrideCardStyle()
+        GeometryReader { outerGeo in
+            let isWideLayout = outerGeo.size.width >= 820
+            
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    // 1. Cover-Lit Hero Book Banner
+                    heroHeader(isWide: isWideLayout)
+                    
+                    // 2. Action Controls
+                    actionControls
+                    
+                    // 3. Progress & Forecast + Book Analytics (Side-by-side on wide screens)
+                    if isWideLayout {
+                        HStack(alignment: .top, spacing: 22) {
+                            progressAndInsightsSection
+                                .frame(maxWidth: .infinity)
+                            bookAnalyticsSection(isCompactGrid: true)
+                                .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        progressAndInsightsSection
+                        bookAnalyticsSection(isCompactGrid: false)
                     }
+                    
+                    // 4. Interactive Reading Activity Over Time Chart
+                    activityOverTimeSection
+                    
+                    // 5. Book Description
+                    if let desc = book.bookDescription, !desc.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionHeaderView(title: "About the Book")
+                            Text(desc)
+                                .font(.body)
+                                .foregroundColor(BookStrideTheme.deepCharcoal)
+                                .lineSpacing(4)
+                                .padding()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .BookStrideSurface(.standard, cornerRadius: 14)
+                        }
+                    }
+                    
+                    // 6. Notes, Quotes & Reflections for this Book
+                    notesAndQuotesSection
+                    
+                    // 7. Session History for this Book
+                    sessionsHistorySection
                 }
-                
-                // 7. Notes, Quotes & Reflections for this Book
-                notesAndQuotesSection
-                
-                // 8. Session History for this Book
-                sessionsHistorySection
+                .padding(.horizontal, isWideLayout ? 32 : 20)
+                .padding(.vertical, 24)
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 24)
         }
         .BookStrideBackground()
         .navigationTitle(book.title)
@@ -288,123 +311,173 @@ public struct BookDetailView: View {
     
     // MARK: - Subviews
     
-    private var heroHeader: some View {
-        HStack(alignment: .top, spacing: 32) {
-            BookCoverThumbnail(
-                imageData: book.coverImageData,
-                title: book.title,
-                author: book.author,
-                colorHex: book.coverColorHex,
-                iconName: book.coverIcon,
-                width: LayoutConstants.bookDetailCoverWidth,
-                height: LayoutConstants.bookDetailCoverHeight,
-                cornerRadius: 12
-            )
+    private func heroHeader(isWide: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 28) {
+                heroCoverArtwork(width: LayoutConstants.bookDetailCoverWidth, height: LayoutConstants.bookDetailCoverHeight)
+                heroDetailsColumn
+            }
             
-            VStack(alignment: .leading, spacing: 14) {
-                // Status pill
-                HStack {
-                    Label(book.status.rawValue, systemImage: book.status.iconName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(BookStrideTheme.forestGreen)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(BookStrideTheme.forestGreen.opacity(0.12))
-                        .cornerRadius(12)
-                    
-                    Spacer()
-                    
-                    // Star rating
-                    if let rating = book.rating, rating > 0 {
-                        HStack(spacing: 4) {
-                            ForEach(1...5, id: \.self) { star in
-                                Image(systemName: star <= rating ? "star.fill" : "star")
-                                    .font(.caption)
-                                    .foregroundColor(BookStrideTheme.streakAmber)
-                            }
-                        }
-                    }
-                }
-                
-                Text(book.title)
-                    .font(.system(.largeTitle, design: .serif, weight: .bold))
-                    .foregroundColor(BookStrideTheme.deepCharcoal)
-                    .lineLimit(3)
-                
-                if !book.author.isEmpty {
-                    Text("by \(book.author)")
-                        .font(.title3.weight(.medium))
-                        .foregroundColor(BookStrideTheme.mutedSlate)
-                }
-                
-                if !book.tags.isEmpty || bookForecast.compactTimeLeftBadge != nil {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            if let etaBadge = bookForecast.compactTimeLeftBadge {
-                                Label(etaBadge, systemImage: "hourglass")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(BookStrideTheme.forestGreen)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(BookStrideTheme.forestGreen.opacity(0.12))
-                                    .clipShape(Capsule())
-                            }
-                            
-                            ForEach(book.tags) { tag in
-                                Label(tag.rawValue, systemImage: tag.iconName)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(BookStrideTheme.mutedSlate)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(BookStrideTheme.warmBeige.opacity(0.32))
-                                    .clipShape(Capsule())
-                            }
-                        }
-                    }
-                }
+            VStack(alignment: .leading, spacing: 20) {
+                heroCoverArtwork(width: 170, height: 255)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                heroDetailsColumn
+            }
+        }
+        .padding(isWide ? 26 : 20)
+        .background(alignment: .topLeading) {
+            RadialGradient(
+                colors: [coverAccentColor.opacity(0.16), Color.clear],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 420
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .BookStrideSurface(.hero, cornerRadius: 20)
+    }
+    
+    private func heroCoverArtwork(width: CGFloat, height: CGFloat) -> some View {
+        BookCoverThumbnail(
+            imageData: book.coverImageData,
+            title: book.title,
+            author: book.author,
+            colorHex: book.coverColorHex,
+            iconName: book.coverIcon,
+            width: width,
+            height: height,
+            cornerRadius: 12
+        )
+        .shadow(color: coverAccentColor.opacity(0.28), radius: 14, x: 0, y: 6)
+    }
+    
+    private var heroDetailsColumn: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Status pill & 1-tap Interactive Star Rating
+            HStack {
+                Label(book.status.rawValue, systemImage: book.status.iconName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.forestGreen)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(BookStrideTheme.forestGreen.opacity(0.12))
+                    .clipShape(Capsule())
                 
                 Spacer()
                 
-                // Key metrics row
-                HStack(spacing: 20) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Reading Time")
-                            .font(.caption2)
-                            .foregroundColor(BookStrideTheme.mutedSlate)
-                        Text(Formatters.formatPreferredDuration(seconds: totalSecondsRead, overrideRawStyle: durationStyleRaw))
-                            .font(.headline.weight(.bold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                    }
-                    
-                    Divider().frame(height: 28)
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sessions")
-                            .font(.caption2)
-                            .foregroundColor(BookStrideTheme.mutedSlate)
-                        Text("\(completedSessions.count)")
-                            .font(.headline.weight(.bold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
-                    }
-                    
-                    if let firstDate = book.firstReadingDate {
-                        Divider().frame(height: 28)
+                interactiveStarRating
+            }
+            
+            Text(book.title)
+                .font(.system(.largeTitle, design: .serif, weight: .bold))
+                .foregroundColor(BookStrideTheme.deepCharcoal)
+                .lineLimit(3)
+            
+            if !book.author.isEmpty {
+                Text("by \(book.author)")
+                    .font(.title3.weight(.medium))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+            }
+            
+            if !book.tags.isEmpty || bookForecast.compactTimeLeftBadge != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let etaBadge = bookForecast.compactTimeLeftBadge {
+                            Label(etaBadge, systemImage: "hourglass")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(BookStrideTheme.forestGreen.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
                         
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Started")
-                                .font(.caption2)
+                        ForEach(book.tags) { tag in
+                            Label(tag.rawValue, systemImage: tag.iconName)
+                                .font(.caption.weight(.medium))
                                 .foregroundColor(BookStrideTheme.mutedSlate)
-                            Text(Formatters.formatDate(firstDate, style: .shortDate))
-                                .font(.headline.weight(.bold))
-                                .foregroundColor(BookStrideTheme.deepCharcoal)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .BookStrideSurface(.inset, cornerRadius: 12)
                         }
                     }
                 }
-                .padding()
-                .BookStrideCardStyle()
+            }
+            
+            Spacer(minLength: 4)
+            
+            // Key metrics inset strip (no nested outer shadow box)
+            HStack(spacing: 18) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reading Time")
+                        .font(.caption2)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                    Text(Formatters.formatPreferredDuration(seconds: totalSecondsRead, overrideRawStyle: durationStyleRaw))
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .bookStrideNumericTransition(value: totalSecondsRead)
+                }
+                
+                Divider().frame(height: 28)
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sessions")
+                        .font(.caption2)
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+                    Text("\(completedSessions.count)")
+                        .font(.headline.weight(.bold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .bookStrideNumericTransition(value: completedSessions.count)
+                }
+                
+                if let firstDate = book.firstReadingDate {
+                    Divider().frame(height: 28)
+                    
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Started")
+                            .font(.caption2)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                        Text(Formatters.formatDate(firstDate, style: .shortDate))
+                            .font(.headline.weight(.bold))
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                    }
+                }
+                
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .BookStrideSurface(.inset, cornerRadius: 12)
+        }
+    }
+    
+    private var interactiveStarRating: some View {
+        let current = book.rating ?? 0
+        return HStack(spacing: 4) {
+            ForEach(1...5, id: \.self) { star in
+                Button {
+                    withAnimation(BookStrideMotion.bouncy) {
+                        book.rating = (current == star) ? nil : star
+                        book.updatedAt = Date()
+                        try? modelContext.save()
+                    }
+                    #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                    let generator = UIImpactFeedbackGenerator(style: .light)
+                    generator.impactOccurred()
+                    #endif
+                } label: {
+                    Image(systemName: star <= current ? "star.fill" : "star")
+                        .font(.subheadline)
+                        .foregroundColor(star <= current ? BookStrideTheme.streakAmber : BookStrideTheme.mutedSlate.opacity(0.45))
+                        .scaleEffect(star == current ? 1.12 : 1.0)
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.85))
+                .accessibilityLabel("Rate \(star) \(star == 1 ? "star" : "stars")")
             }
         }
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .BookStrideSurface(.inset, cornerRadius: 14)
+        .help("Tap a star to rate this book")
     }
     
     private var actionControls: some View {
@@ -437,11 +510,14 @@ public struct BookDetailView: View {
                     }
                     .font(.headline)
                     .foregroundColor(.white)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 22)
                     .padding(.vertical, 14)
                     .background(BookStrideTheme.forestGreen)
                     .cornerRadius(12)
+                    .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
                 }
+                .buttonStyle(TactileCardButtonStyle())
+                .bookStrideInteractiveHover(lift: -2)
                 .fixedSize(horizontal: true, vertical: false)
                 
                 // Update Page Button
@@ -458,13 +534,10 @@ public struct BookDetailView: View {
                     .foregroundColor(BookStrideTheme.deepCharcoal)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
-                    .background(BookStrideTheme.cardLight)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(BookStrideTheme.borderLight, lineWidth: 1)
-                    )
-                    .cornerRadius(12)
+                    .BookStrideSurface(.standard, cornerRadius: 12)
                 }
+                .buttonStyle(TactileCardButtonStyle())
+                .bookStrideInteractiveHover(lift: -2)
                 .fixedSize(horizontal: true, vertical: false)
                 
                 // Apple Books Action Menu
@@ -522,12 +595,7 @@ public struct BookDetailView: View {
                     .foregroundColor(BookStrideTheme.forestGreen)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
-                    .background(BookStrideTheme.cardLight)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(BookStrideTheme.borderLight, lineWidth: 1)
-                    )
-                    .cornerRadius(12)
+                    .BookStrideSurface(.standard, cornerRadius: 12)
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 
@@ -573,12 +641,7 @@ public struct BookDetailView: View {
                     .foregroundColor(BookStrideTheme.deepCharcoal)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
-                    .background(BookStrideTheme.cardLight)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(BookStrideTheme.borderLight, lineWidth: 1)
-                    )
-                    .cornerRadius(12)
+                    .BookStrideSurface(.standard, cornerRadius: 12)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -590,25 +653,40 @@ public struct BookDetailView: View {
             SectionHeaderView(title: "Reading Progress")
             
             VStack(spacing: 16) {
-                // Progress Bar
-                VStack(spacing: 6) {
-                    ProgressView(value: book.progressFraction)
-                        .tint(BookStrideTheme.forestGreen)
+                // Sleek Rounded Cover-Tinted Progress Ribbon
+                VStack(spacing: 8) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(BookStrideTheme.insetSurface)
+                                .frame(height: 8)
+                            
+                            Capsule()
+                                .fill(book.status == .finished ? BookStrideTheme.forestGreen : coverAccentColor)
+                                .frame(
+                                    width: max(book.progressFraction > 0 ? 10 : 0, geo.size.width * CGFloat(book.progressFraction)),
+                                    height: 8
+                                )
+                                .animation(BookStrideMotion.gentle, value: book.progressFraction)
+                        }
+                    }
+                    .frame(height: 8)
                     
                     HStack {
                         Text(Formatters.formatPages(current: book.currentPage, total: book.totalPages))
-                            .font(.subheadline)
+                            .font(.subheadline.monospacedDigit())
                             .foregroundColor(BookStrideTheme.deepCharcoal)
                         Spacer()
                         Text(Formatters.formatPercentage(book.progressFraction))
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(BookStrideTheme.forestGreen)
+                            .bookStrideNumericTransition(value: book.progressFraction)
                     }
                 }
                 
                 Divider()
                 
-                // Estimated Completion Forecast Card
+                // Estimated Completion Forecast Inset Card
                 let forecast = bookForecast
                 HStack(alignment: .top, spacing: 14) {
                     Image(systemName: forecast.status == .completed ? "checkmark.circle.fill" : "calendar.badge.clock")
@@ -648,57 +726,75 @@ public struct BookDetailView: View {
                     }
                     Spacer()
                 }
+                .padding(14)
+                .BookStrideSurface(.inset, cornerRadius: 12)
             }
             .padding(20)
-            .BookStrideCardStyle()
+            .BookStrideSurface(.standard, cornerRadius: 16)
         }
     }
     
-    private var bookAnalyticsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private func bookAnalyticsSection(isCompactGrid: Bool) -> some View {
+        let columns = isCompactGrid
+            ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+            : [GridItem(.adaptive(minimum: 175, maximum: 240), spacing: 12)]
+        
+        return VStack(alignment: .leading, spacing: 14) {
             SectionHeaderView(title: "Book Analytics")
             
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 14)], spacing: 14) {
+            LazyVGrid(columns: columns, spacing: 12) {
                 MetricCard(
-                    title: "Total Reading Time",
+                    title: "Reading Time",
                     value: Formatters.formatPreferredDuration(seconds: book.totalActiveReadingSeconds, overrideRawStyle: durationStyleRaw),
                     subtitle: "Across \(completedSessions.count) sessions",
-                    iconName: "clock.fill"
+                    iconName: "clock.fill",
+                    accentColor: coverAccentColor,
+                    surfaceTier: .inset
                 )
                 
                 MetricCard(
-                    title: "Total Pages Read",
+                    title: "Pages Read",
                     value: "\(book.totalRecordedPagesRead)",
-                    subtitle: "Recorded in sessions",
-                    iconName: "book.pages"
+                    subtitle: "Logged in sessions",
+                    iconName: "book.pages",
+                    accentColor: BookStrideTheme.forestGreen,
+                    surfaceTier: .inset
                 )
                 
                 MetricCard(
-                    title: "Avg Session Length",
+                    title: "Avg Session",
                     value: Formatters.formatPreferredDuration(seconds: book.averageSessionDurationSeconds, overrideRawStyle: durationStyleRaw),
-                    subtitle: "Active reading per session",
-                    iconName: "timer"
+                    subtitle: "Active per session",
+                    iconName: "timer",
+                    accentColor: BookStrideTheme.forestGreenLight,
+                    surfaceTier: .inset
                 )
                 
                 MetricCard(
                     title: "Reading Speed",
                     value: speedDisplayString,
                     subtitle: speedSubtitleString,
-                    iconName: "gauge.with.needle"
+                    iconName: "gauge.with.needle",
+                    accentColor: BookStrideTheme.streakAmber,
+                    surfaceTier: .inset
                 )
                 
                 MetricCard(
-                    title: "First Reading Date",
+                    title: "Started",
                     value: book.firstReadingDate.map { Formatters.formatDate($0, style: .shortDate) } ?? "—",
-                    subtitle: "Started reading",
-                    iconName: "calendar"
+                    subtitle: "First session",
+                    iconName: "calendar",
+                    accentColor: BookStrideTheme.forestGreen,
+                    surfaceTier: .inset
                 )
                 
                 MetricCard(
-                    title: "Last Reading Date",
+                    title: "Last Read",
                     value: book.lastReadingDate.map { Formatters.formatDate($0, style: .shortDate) } ?? "—",
                     subtitle: "Most recent session",
-                    iconName: "calendar.badge.clock"
+                    iconName: "calendar.badge.clock",
+                    accentColor: BookStrideTheme.forestGreen,
+                    surfaceTier: .inset
                 )
             }
         }
@@ -740,23 +836,52 @@ public struct BookDetailView: View {
             } else {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
-                        Text("Minutes Read Per Day")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Minutes Read Per Day")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(BookStrideTheme.deepCharcoal)
+                            Text("Tap or scrub any bar to inspect details")
+                                .font(.caption2)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
                         Spacer()
-                        Text("\(dailyActivityPoints.count) active days")
-                            .font(.caption)
-                            .foregroundColor(BookStrideTheme.mutedSlate)
+                        if let active = selectedActivityPoint {
+                            Text("\(Formatters.formatDate(active.date, style: .shortDate)) • \(Int(active.minutes.rounded()))m • \(active.pages) p.")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .BookStrideSurface(.inset, cornerRadius: 10)
+                        } else {
+                            Text("\(dailyActivityPoints.count) active days")
+                                .font(.caption)
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
                     }
                     
-                    Chart(dailyActivityPoints) { item in
-                        BarMark(
-                            x: .value("Date", item.date, unit: .day),
-                            y: .value("Minutes", item.minutes)
-                        )
-                        .foregroundStyle(BookStrideTheme.forestGreen.gradient)
-                        .cornerRadius(4)
+                    Chart {
+                        if let selected = selectedActivityPoint {
+                            RuleMark(x: .value("Selected", selected.date, unit: .day))
+                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                                .foregroundStyle(BookStrideTheme.streakAmber.opacity(0.7))
+                        }
+                        
+                        ForEach(dailyActivityPoints) { item in
+                            let isSelected = selectedActivityPoint?.id == item.id
+                            BarMark(
+                                x: .value("Date", item.date, unit: .day),
+                                y: .value("Minutes", item.minutes)
+                            )
+                            .foregroundStyle(
+                                isSelected
+                                ? BookStrideTheme.streakAmber.gradient
+                                : coverAccentColor.gradient
+                            )
+                            .opacity(selectedActivityPoint == nil || isSelected ? 1.0 : 0.45)
+                            .cornerRadius(5)
+                        }
                     }
+                    .chartXSelection(value: $selectedActivityDate)
                     .chartXAxis {
                         AxisMarks(values: .automatic) { _ in
                             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [4, 4]))

@@ -2,13 +2,15 @@
 //  BookTimeDistributionChart.swift
 //  BookStride
 //
-//  Horizontal breakdown showing reading time distribution across books.
+//  Interactive horizontal breakdown showing reading time distribution across books.
 //
 
 import SwiftUI
 
 public struct BookTimeDistributionChart: View {
     public var distribution: [BookTimePoint]
+    
+    @State private var hoveredBookId: UUID? = nil
     
     public init(distribution: [BookTimePoint]) {
         self.distribution = distribution
@@ -32,10 +34,17 @@ public struct BookTimeDistributionChart: View {
                     .frame(height: 120)
                     .frame(maxWidth: .infinity)
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     ForEach(distribution) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                        let bookColor = BookStrideTheme.bookCoverColors[item.coverColorHex] ?? BookStrideTheme.forestGreen
+                        let isHovered = (hoveredBookId == item.id)
+                        
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(bookColor)
+                                    .frame(width: 9, height: 9)
+                                
                                 Text(item.title)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(BookStrideTheme.deepCharcoal)
@@ -43,30 +52,46 @@ public struct BookTimeDistributionChart: View {
                                 
                                 Spacer()
                                 
+                                Text(Formatters.formatPercentage(item.percentage))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundColor(BookStrideTheme.mutedSlate)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .BookStrideSurface(.inset, cornerRadius: 8)
+                                
                                 Text(Formatters.formatDuration(seconds: Int(item.minutes * 60), style: .short))
-                                    .font(.caption.weight(.bold))
+                                    .font(.caption.weight(.bold).monospacedDigit())
                                     .foregroundColor(BookStrideTheme.forestGreen)
                             }
                             
                             GeometryReader { geo in
                                 ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .fill(BookStrideTheme.warmBeige.opacity(0.35))
+                                    Capsule()
+                                        .fill(BookStrideTheme.insetSurface)
                                         .frame(height: 8)
                                     
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .fill(BookStrideTheme.bookCoverColors[item.coverColorHex] ?? BookStrideTheme.forestGreen)
+                                    Capsule()
+                                        .fill(bookColor)
                                         .frame(width: max(8, geo.size.width * CGFloat(item.percentage)), height: 8)
+                                        .animation(BookStrideMotion.gentle, value: item.percentage)
                                 }
                             }
                             .frame(height: 8)
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(isHovered ? BookStrideTheme.insetSurface.opacity(0.65) : Color.clear)
+                        )
+                        .animation(BookStrideMotion.snappy, value: isHovered)
+                        .onHover { hovering in
+                            hoveredBookId = hovering ? item.id : (hoveredBookId == item.id ? nil : hoveredBookId)
                         }
                     }
                 }
             }
         }
         .padding(20)
-        .BookStrideCardStyle()
+        .BookStrideSurface(.standard, cornerRadius: 16)
     }
 }
-

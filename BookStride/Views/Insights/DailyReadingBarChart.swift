@@ -2,7 +2,7 @@
 //  DailyReadingBarChart.swift
 //  BookStride
 //
-//  Swift Charts bar chart showing daily reading duration and goal threshold line.
+//  Interactive Swift Charts bar chart showing daily reading duration and goal threshold line.
 //
 
 import SwiftUI
@@ -12,23 +12,47 @@ public struct DailyReadingBarChart: View {
     public var points: [DailyReadingPoint]
     public var goalMinutes: Double
     
+    @State private var selectedDate: Date? = nil
+    
     public init(points: [DailyReadingPoint], goalMinutes: Double = 30.0) {
         self.points = points
         self.goalMinutes = goalMinutes
     }
     
+    private var selectedPoint: DailyReadingPoint? {
+        guard let selectedDate else { return nil }
+        return points.first {
+            Calendar.current.isDate($0.date, inSameDayAs: selectedDate)
+        }
+    }
+    
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Daily Reading Activity")
                         .font(.system(.headline, design: .serif, weight: .bold))
                         .foregroundColor(BookStrideTheme.deepCharcoal)
-                    Text("Last 7 days with \(Int(goalMinutes))m goal line")
+                    Text("Tap or drag across days • \(Int(goalMinutes))m goal line")
                         .font(.caption)
                         .foregroundColor(BookStrideTheme.mutedSlate)
                 }
+                
                 Spacer()
+                
+                if let active = selectedPoint {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(active.metGoal ? BookStrideTheme.forestGreen : BookStrideTheme.streakAmber)
+                            .frame(width: 7, height: 7)
+                        Text("\(Formatters.formatDate(active.date, style: .shortDate)) • \(Int(active.minutes.rounded()))m")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .BookStrideSurface(.inset, cornerRadius: 10)
+                }
             }
             
             if points.allSatisfy({ $0.minutes == 0 }) {
@@ -49,20 +73,31 @@ public struct DailyReadingBarChart: View {
                                 .foregroundColor(BookStrideTheme.streakAmber)
                         }
                     
+                    if let active = selectedPoint {
+                        RuleMark(x: .value("Selected", active.date, unit: .day))
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            .foregroundStyle(BookStrideTheme.streakAmber.opacity(0.65))
+                    }
+                    
                     // Daily Bars
                     ForEach(points) { point in
+                        let isSelected = selectedPoint?.id == point.id
                         BarMark(
                             x: .value("Day", point.date, unit: .day),
                             y: .value("Minutes", point.minutes)
                         )
                         .foregroundStyle(
-                            point.metGoal
-                            ? BookStrideTheme.forestGreen
-                            : (point.minutes > 0 ? BookStrideTheme.forestGreenLight : BookStrideTheme.borderLight)
+                            isSelected
+                            ? BookStrideTheme.streakAmber
+                            : (point.metGoal
+                               ? BookStrideTheme.forestGreen
+                               : (point.minutes > 0 ? BookStrideTheme.forestGreenLight : BookStrideTheme.borderLight))
                         )
-                        .cornerRadius(4)
+                        .opacity(selectedPoint == nil || isSelected ? 1.0 : 0.45)
+                        .cornerRadius(5)
                     }
                 }
+                .chartXSelection(value: $selectedDate)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .day)) { value in
                         if let date = value.as(Date.self) {
@@ -86,10 +121,10 @@ public struct DailyReadingBarChart: View {
                     }
                 }
                 .frame(height: 220)
+                .animation(BookStrideMotion.snappy, value: points.map(\.minutes))
             }
         }
         .padding(20)
-        .BookStrideCardStyle()
+        .BookStrideSurface(.standard, cornerRadius: 16)
     }
 }
-
