@@ -118,6 +118,8 @@
 		A1000131 /* PDFScanImageProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000113 /* PDFScanImageProcessor.swift */; };
 		A1000132 /* ZoomablePDFPageContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000114 /* ZoomablePDFPageContainer.swift */; };
 		A1000133 /* BookPageAnnotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000115 /* BookPageAnnotation.swift */; };
+		A1000134 /* BookMindService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000116 /* BookMindService.swift */; };
+		A1000135 /* BookMindSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000117 /* BookMindSheetView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -250,6 +252,8 @@
 		B1000113 /* PDFScanImageProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFScanImageProcessor.swift; sourceTree = "<group>"; };
 		B1000114 /* ZoomablePDFPageContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomablePDFPageContainer.swift; sourceTree = "<group>"; };
 		B1000115 /* BookPageAnnotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookPageAnnotation.swift; sourceTree = "<group>"; };
+		B1000116 /* BookMindService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookMindService.swift; sourceTree = "<group>"; };
+		B1000117 /* BookMindSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookMindSheetView.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -362,6 +366,7 @@
 				B1000107 /* BookFileBookmarkService.swift */,
 				B1000108 /* ReaderPreferences.swift */,
 				B1000113 /* PDFScanImageProcessor.swift */,
+				B1000116 /* BookMindService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -543,6 +548,7 @@
 				B1000111 /* BookReaderContainerView.swift */,
 				B1000112 /* PDFiumReaderView.swift */,
 				B1000114 /* ZoomablePDFPageContainer.swift */,
+				B1000117 /* BookMindSheetView.swift */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -770,6 +776,8 @@
 				A1000127 /* EPUBReaderWebView.swift in Sources */,
 				A1000128 /* BookReaderContainerView.swift in Sources */,
 				A1000130 /* PDFiumReaderView.swift in Sources */,
+				A1000134 /* BookMindService.swift in Sources */,
+				A1000135 /* BookMindSheetView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
