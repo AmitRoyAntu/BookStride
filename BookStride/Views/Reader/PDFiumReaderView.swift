@@ -3,6 +3,7 @@ import CoreGraphics
 import PDFiumBridge
 #if canImport(UIKit)
 import UIKit
+import PencilKit
 #endif
 #if canImport(AppKit)
 import AppKit
@@ -16,8 +17,110 @@ private enum PDFiumLibraryInitializer {
     }()
 }
 
+enum PDFiumSerialRuntime {
+    /// Single serial queue for all `FPDF_*` C calls in the process (PDFium is not multi-thread safe across queues).
+    static let sharedQueue = DispatchQueue(label: "com.bookstride.pdfium.render", qos: .userInitiated)
+}
+
+final class PDFiumBookMindImageRenderer: @unchecked Sendable {
+    static let shared = PDFiumBookMindImageRenderer()
+
+    private var cachedURL: URL?
+    private var cachedDocument: FPDF_DOCUMENT?
+
+    private init() {
+        _ = PDFiumLibraryInitializer.ensureInitialized
+    }
+
+    func releaseCachedDocument() {
+        PDFiumSerialRuntime.sharedQueue.async { [weak self] in
+            guard let self else { return }
+            if let doc = self.cachedDocument {
+                FPDF_CloseDocument(doc)
+                self.cachedDocument = nil
+                self.cachedURL = nil
+            }
+        }
+    }
+
+    func renderPageForOCR(url: URL, oneBasedPage pageNumber: Int, maxPixelDimension: Int = 1500) async -> CGImage? {
+        await withCheckedContinuation { continuation in
+            PDFiumSerialRuntime.sharedQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                if self.cachedURL != url || self.cachedDocument == nil {
+                    if let existing = self.cachedDocument {
+                        FPDF_CloseDocument(existing)
+                        self.cachedDocument = nil
+                    }
+                    let doc: FPDF_DOCUMENT? = url.path.withCString { cPath in
+                        FPDF_LoadDocument(cPath, nil)
+                    }
+                    self.cachedDocument = doc
+                    self.cachedURL = doc != nil ? url : nil
+                }
+
+                guard let doc = self.cachedDocument else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let pageCount = max(0, Int(FPDF_GetPageCount(doc)))
+                let idx = Int32(pageNumber - 1)
+                guard idx >= 0, idx < Int32(pageCount),
+                      let page = FPDF_LoadPage(doc, idx) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { FPDF_ClosePage(page) }
+
+                let pageW = max(1.0, CGFloat(FPDF_GetPageWidthF(page)))
+                let pageH = max(1.0, CGFloat(FPDF_GetPageHeightF(page)))
+                let longestSide = max(pageW, pageH)
+                let scale = CGFloat(maxPixelDimension) / longestSide
+                let pixelWidth = max(1, Int((pageW * scale).rounded()))
+                let pixelHeight = max(1, Int((pageH * scale).rounded()))
+
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                guard let cgContext = CGContext(
+                    data: nil,
+                    width: pixelWidth,
+                    height: pixelHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ), let buffer = cgContext.data else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                guard let bitmap = FPDFBitmap_CreateEx(
+                    Int32(pixelWidth),
+                    Int32(pixelHeight),
+                    FPDFBitmap_BGRx,
+                    buffer,
+                    Int32(cgContext.bytesPerRow)
+                ) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { FPDFBitmap_Destroy(bitmap) }
+
+                FPDFBitmap_FillRect(bitmap, 0, 0, Int32(pixelWidth), Int32(pixelHeight), 0xFFFFFFFF)
+                FPDF_RenderPageBitmap(bitmap, page, 0, 0, Int32(pixelWidth), Int32(pixelHeight), 0, FPDF_ANNOT)
+
+                continuation.resume(returning: cgContext.makeImage())
+            }
+        }
+    }
+}
+
 private final class PDFiumDocumentHandle: @unchecked Sendable {
-    private let renderQueue = DispatchQueue(label: "com.bookstride.pdfium.render", qos: .userInitiated)
+    private let renderQueue = PDFiumSerialRuntime.sharedQueue
     private let pageCache = NSCache<NSString, CGImage>()
     private var rawDocument: FPDF_DOCUMENT?
     private(set) var pageCount: Int = 0
@@ -33,7 +136,7 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
 
     init() {
         _ = PDFiumLibraryInitializer.ensureInitialized
-        pageCache.countLimit = 14
+        pageCache.countLimit = 36
     }
 
     private static func cacheKeyString(pageNumber: Int, options: PDFScanProcessingOptions) -> String {
@@ -658,9 +761,8 @@ struct PDFiumReaderView: View {
             }
             .scrollTargetLayout()
             .frame(minWidth: geo.size.width)
-            .padding(.top, isChromeVisible ? 70 : 22)
-            .padding(.bottom, isChromeVisible ? 98 : 26)
-            .animation(BookStrideMotion.snappy, value: isChromeVisible)
+            .padding(.top, 24)
+            .padding(.bottom, 32)
         }
         .scrollDisabled(isMarkupMode)
         .scrollPosition(id: $scrolledPageID)
@@ -829,7 +931,7 @@ private final class PDFiumViewModel: ObservableObject {
     }
 
     func prefetchAround(page: Int, options: PDFScanProcessingOptions, includeSpread: Bool) {
-        let offsets = includeSpread ? [1, 2, 3, -1, -2] : [1, -1]
+        let offsets = [1, 2, 3, 4, -1, -2]
         let candidates = offsets.map { page + $0 }.filter { $0 >= 1 && $0 <= pageCount }
         for target in candidates where engine.cachedImage(forPageOneBased: target, options: options) == nil {
             Task(priority: .utility) { [weak self] in
@@ -888,7 +990,10 @@ private struct PDFiumSpreadSlotView: View {
         ZStack {
             if readyImages.count == pages.count {
                 #if canImport(UIKit)
-                let uiKitImages = themedUIKitImages.count == readyImages.count ? themedUIKitImages : readyImages
+                if allowsFreePanZoom || isMarkupMode {
+                    let uiKitImages = theme == .ivory
+                        ? readyImages
+                        : (themedUIKitImages.count == readyImages.count ? themedUIKitImages : readyImages)
                 let payloads: [PDFPageRenderPayload] = pages.enumerated().map { idx, pageNum in
                     PDFPageRenderPayload(
                         pageNumber: pageNum,
@@ -921,6 +1026,9 @@ private struct PDFiumSpreadSlotView: View {
                     onUserInteraction: onUserInteraction
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else {
+                    uiKitLightweightContinuousTile(images: readyImages)
+                }
                 #elseif canImport(AppKit)
                 macSpreadTileContent(images: readyImages)
                 #endif
@@ -937,11 +1045,72 @@ private struct PDFiumSpreadSlotView: View {
             }
         }
         #if canImport(UIKit)
-        .task(id: "\(slotKey)_\(baseOptions.cacheSuffix)_\(theme.rawValue)_\(highResImages.count)_\(baseImages.count)") {
+        .task(id: "\(slotKey)_\(baseOptions.cacheSuffix)_\(theme.rawValue)_\(highResImages.count)_\(baseImages.count)_\(allowsFreePanZoom || isMarkupMode)") {
+            guard allowsFreePanZoom || isMarkupMode else { return }
             await refreshThemedUIKitImages()
         }
         #endif
     }
+
+    #if canImport(UIKit)
+    /// Lightweight GPU-composited card for smooth 60/120fps continuous scrolling without nested
+    /// `UIScrollView`s or background VisionKit OCR per scrolling tile.
+    @ViewBuilder
+    private func uiKitLightweightContinuousTile(images: [CGImage]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(Array(images.enumerated()), id: \.offset) { idx, cgImage in
+                let pageNum = pages[min(idx, pages.count - 1)]
+                let aspect = CGFloat(cgImage.width) / CGFloat(max(1, cgImage.height))
+                Image(uiImage: UIImage(cgImage: cgImage))
+                    .resizable()
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .modifier(PDFiumPageThemeModifier(theme: theme))
+                    .overlay {
+                        GeometryReader { pageGeo in
+                            ZStack(alignment: .topLeading) {
+                                ForEach(pageHighlights[pageNum] ?? []) { rect in
+                                    let c = ReaderMarkupColor.fromHex(rect.colorHex).rgbComponents
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(Color(red: c.r, green: c.g, blue: c.b).opacity(0.36))
+                                        .frame(
+                                            width: rect.width * pageGeo.size.width,
+                                            height: rect.height * pageGeo.size.height
+                                        )
+                                        .offset(
+                                            x: rect.x * pageGeo.size.width,
+                                            y: rect.y * pageGeo.size.height
+                                        )
+                                }
+
+                                if let drawingData = pageDrawings[pageNum],
+                                   let canonical = try? PKDrawing(data: drawingData),
+                                   !canonical.strokes.isEmpty,
+                                   pageGeo.size.width > 1,
+                                   pageGeo.size.height > 1 {
+                                    let scale = pageGeo.size.width / 1000.0
+                                    let scaled = canonical.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
+                                    Image(uiImage: scaled.image(from: CGRect(origin: .zero, size: pageGeo.size), scale: 2.0))
+                                        .resizable()
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.black.opacity(theme.isDark ? 0.28 : 0.08), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(theme.isDark ? 0.36 : 0.10), radius: 6, y: 2)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onUserInteraction()
+            onToggleChrome()
+        }
+    }
+    #endif
 
     #if canImport(AppKit)
     @ViewBuilder

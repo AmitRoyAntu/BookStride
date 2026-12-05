@@ -102,10 +102,14 @@ public struct BookReaderContainerView: View {
     @State private var isChromeVisible: Bool = true
     @State private var chromeAutoHideTask: Task<Void, Never>?
     @State private var showingOutlineSheet: Bool = false
+    @State private var showingBookMindSheet: Bool = false
+    @State private var bookMindTab: BookMindTab = .catchMeUp
+    @State private var bookMindLookupTerm: String? = nil
     @State private var showingStudioPopover: Bool = false
     @State private var showingDisplayPopover: Bool = false
     @State private var showingGoToPagePopover: Bool = false
     @State private var showingMarginNotePopover: Bool = false
+    @State private var isBookMindSectionExpanded: Bool = true
     @State private var isScanStudioExpanded: Bool = false
     @State private var isFocusControlsExpanded: Bool = false
     @State private var isMarkupSectionExpanded: Bool = true
@@ -119,7 +123,11 @@ public struct BookReaderContainerView: View {
     @State private var showingMarkdownShareSheet: Bool = false
     @State private var readerNoticeToast: String? = nil
     @State private var readerNoticeDismissTask: Task<Void, Never>? = nil
+    @State private var returningWhisperDays: Int? = nil
+    @State private var whisperDismissTask: Task<Void, Never>? = nil
+    @State private var pageSaveDebounceTask: Task<Void, Never>? = nil
     @State private var marginNoteDraft: String = ""
+    @StateObject private var bookMindController: BookMindController
     @State private var goToPageInput: String = ""
     @State private var pdfZoomScale: CGFloat = 1.0
 
@@ -154,6 +162,7 @@ public struct BookReaderContainerView: View {
 
     public init(book: Book) {
         self.book = book
+        _bookMindController = StateObject(wrappedValue: BookMindController(bookId: book.id))
     }
 
     private var theme: ReaderPaperTheme {
@@ -291,6 +300,17 @@ public struct BookReaderContainerView: View {
                     jumpUndoBanner(originPage: undoPage)
                         .padding(.bottom, isChromeVisible ? 104 : 28)
                 }
+                .zIndex(25)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if let gapDays = returningWhisperDays, jumpUndoOriginPage == nil, liveTextSelection == nil, !isMarkupMode {
+                VStack {
+                    Spacer()
+                    returningWhisperBanner(daysAgo: gapDays)
+                        .padding(.bottom, isChromeVisible ? 104 : 28)
+                }
+                .zIndex(24)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -300,6 +320,7 @@ public struct BookReaderContainerView: View {
                     liveTextSaveQuoteBanner(page: liveSelection.page, text: liveSelection.text)
                         .padding(.bottom, isChromeVisible ? (jumpUndoOriginPage != nil ? 150 : 104) : (jumpUndoOriginPage != nil ? 74 : 28))
                 }
+                .zIndex(25)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -390,6 +411,9 @@ public struct BookReaderContainerView: View {
             chromeAutoHideTask?.cancel()
             jumpUndoDismissTask?.cancel()
             readerNoticeDismissTask?.cancel()
+            whisperDismissTask?.cancel()
+            pageSaveDebounceTask?.cancel()
+            PDFiumBookMindImageRenderer.shared.releaseCachedDocument()
             updateIdleTimer(disabled: false)
             if !sessionClosedAlready {
                 persistAndFinalizeSessionIfNeeded()
@@ -431,6 +455,19 @@ public struct BookReaderContainerView: View {
             }
         }
         #endif
+        .sheet(isPresented: $showingBookMindSheet) {
+            BookMindSheetView(
+                bookTitle: book.title,
+                currentPage: currentPageNumber,
+                isDarkTheme: theme.isDark,
+                controller: bookMindController,
+                selectedTab: $bookMindTab,
+                initialLookupTerm: bookMindLookupTerm,
+                onJumpToPage: { page in
+                    jumpToPage(page)
+                }
+            )
+        }
         .sheet(isPresented: $showingOutlineSheet) {
             ReaderNavigationDrawerView(
                 book: book,
@@ -663,6 +700,7 @@ public struct BookReaderContainerView: View {
                         book.toggleBookmark(forPage: currentPageNumber)
                         book.updatedAt = Date()
                         try? modelContext.save()
+                        syncBookMindUserMetadata()
                     }
                 } label: {
                     Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
@@ -804,6 +842,49 @@ public struct BookReaderContainerView: View {
                         .padding(.vertical, 3)
                         .background(BookStrideTheme.forestGreen.opacity(0.12))
                         .clipShape(Capsule())
+                }
+
+                if activeFormat == .pdf {
+                    DisclosureGroup(isExpanded: $isBookMindSectionExpanded) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            studioMenuRow(
+                                icon: "brain.head.profile",
+                                tint: BookStrideTheme.forestGreen,
+                                title: "Where Was I? (Catch Me Up)",
+                                subtitle: bookMindController.recap?.lastReadLabel ?? "Recap Pages 1–\(currentPageNumber) (spoiler-free)"
+                            ) {
+                                presentAfterStudioDismiss {
+                                    openBookMind(tab: .catchMeUp)
+                                }
+                            }
+
+                            studioMenuRow(
+                                icon: "person.2.wave.2",
+                                tint: primaryTextColor,
+                                title: liveTextSelection != nil ? "Who Is Selection?" : "Who Is This? (Cast & Terms)",
+                                subtitle: liveTextSelection?.text ?? "Characters & concepts up to p. \(bookMindController.spoilerCeilingPage)"
+                            ) {
+                                let lookup = liveTextSelection?.text
+                                presentAfterStudioDismiss {
+                                    openBookMind(tab: .castAndTerms, lookupTerm: lookup)
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        HStack {
+                            Label("Book Mind (Spoiler-Free)", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(primaryTextColor)
+                            Spacer()
+                            Text("≤ p. \(bookMindController.spoilerCeilingPage)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                        }
+                    }
+                    .tint(BookStrideTheme.forestGreen)
+
+                    Divider()
                 }
 
                 if activeFormat == .pdf {
@@ -1957,6 +2038,7 @@ public struct BookReaderContainerView: View {
                     totalBookPages: book.totalPages
                 )
                 loadEPUBChapterContent(at: startChapterIdx, syncBookPage: false)
+                configureBookMindForCurrentBook(pageCount: max(1, effectiveTotalPages ?? chapters.count))
             }
 
             isLoadingFile = false
@@ -1981,6 +2063,106 @@ public struct BookReaderContainerView: View {
         let clamped = min(max(1, currentPageNumber), max(1, pageCount))
         currentPageNumber = clamped
         scrubberPageValue = Double(clamped)
+        configureBookMindForCurrentBook(pageCount: pageCount)
+    }
+
+    private func configureBookMindForCurrentBook(pageCount: Int) {
+        let docURL = openedHandle?.fileURL
+        let scanRenderer: (@Sendable (_ pageNumber: Int) async -> CGImage?)? = docURL.map { url in
+            { pageNumber in
+                await PDFiumBookMindImageRenderer.shared.renderPageForOCR(url: url, oneBasedPage: pageNumber)
+            }
+        }
+        let quotes: [(page: Int?, text: String)] = book.journalEntries.map { ($0.pageNumber, $0.content) }
+        let lastSessionDate = book.lastReadingDate ?? book.sessions.map(\.startedAt).max()
+        let markedPages = Set(pageAnnotationsByPage.filter { $0.value.hasVisibleMarkup }.keys)
+
+        bookMindController.configure(
+            documentURL: docURL,
+            format: activeFormat,
+            totalPages: pageCount,
+            initialPage: currentPageNumber,
+            lastReadDate: lastSessionDate,
+            bookmarkedPages: book.bookmarkedPages,
+            pageNotes: pageNotesMap,
+            highlightedPages: markedPages,
+            journalQuotes: quotes,
+            scanImageProvider: scanRenderer
+        )
+
+        if let gapDays = BookMindPolicy.returningGapDays(
+            lastReadDate: lastSessionDate,
+            currentPage: currentPageNumber
+        ) {
+            whisperDismissTask?.cancel()
+            withAnimation(BookStrideMotion.snappy) {
+                returningWhisperDays = gapDays
+            }
+            whisperDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+                withAnimation(BookStrideMotion.snappy) {
+                    returningWhisperDays = nil
+                }
+            }
+        }
+    }
+
+    private func syncBookMindUserMetadata() {
+        let quotes: [(page: Int?, text: String)] = book.journalEntries.map { ($0.pageNumber, $0.content) }
+        let markedPages = Set(pageAnnotationsByPage.filter { $0.value.hasVisibleMarkup }.keys)
+        bookMindController.updateUserMetadata(
+            bookmarkedPages: book.bookmarkedPages,
+            pageNotes: pageNotesMap,
+            highlightedPages: markedPages,
+            journalQuotes: quotes
+        )
+    }
+
+    private func openBookMind(tab: BookMindTab, lookupTerm: String? = nil) {
+        whisperDismissTask?.cancel()
+        returningWhisperDays = nil
+        bookMindTab = tab
+        bookMindLookupTerm = lookupTerm
+        bookMindController.advanceSpoilerCeiling(to: currentPageNumber, immediate: true)
+        showingBookMindSheet = true
+    }
+
+    private func returningWhisperBanner(daysAgo: Int) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                openBookMind(tab: .catchMeUp)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                    Text("Returning after \(daysAgo)d • Catch Me Up (p. \(currentPageNumber))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                whisperDismissTask?.cancel()
+                withAnimation(BookStrideMotion.snappy) {
+                    returningWhisperDays = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss catch-up whisper")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
     }
 
     private func startOrAttachReadingTimer() {
@@ -2050,10 +2232,16 @@ public struct BookReaderContainerView: View {
         if !isScrubbing {
             scrubberPageValue = Double(newPage)
         }
+        bookMindController.advanceSpoilerCeiling(to: newPage)
         if book.currentPage != newPage {
             book.currentPage = newPage
             book.updatedAt = Date()
-            try? modelContext.save()
+            pageSaveDebounceTask?.cancel()
+            pageSaveDebounceTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(850))
+                guard !Task.isCancelled else { return }
+                try? modelContext.save()
+            }
         }
     }
 
@@ -2264,6 +2452,7 @@ public struct BookReaderContainerView: View {
 
     private var hasActiveOverlayOrPopover: Bool {
         showingOutlineSheet ||
+        showingBookMindSheet ||
         showingStudioPopover ||
         showingDisplayPopover ||
         showingGoToPagePopover ||
@@ -2346,28 +2535,52 @@ public struct BookReaderContainerView: View {
     }
 
     private func liveTextSaveQuoteBanner(page: Int, text: String) -> some View {
-        Button {
-            registerUserActivity()
-            quoteCapturePayload = ReaderQuoteCapturePayload(
-                pageNumber: page,
-                image: nil,
-                initialText: text
-            )
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "quote.opening")
-                    .font(.caption.weight(.bold))
-                Text("Save Quote (p. \(page))")
-                    .font(.caption.weight(.semibold))
+        HStack(spacing: 8) {
+            Button {
+                registerUserActivity()
+                quoteCapturePayload = ReaderQuoteCapturePayload(
+                    pageNumber: page,
+                    image: nil,
+                    initialText: text
+                )
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "quote.opening")
+                        .font(.caption.weight(.bold))
+                    Text("Save Quote (p. \(page))")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(BookStrideTheme.forestGreen)
+                .clipShape(Capsule())
+                .shadow(color: Color.black.opacity(0.20), radius: 8, y: 3)
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(BookStrideTheme.forestGreen)
-            .clipShape(Capsule())
-            .shadow(color: Color.black.opacity(0.20), radius: 8, y: 3)
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+
+            if activeFormat == .pdf {
+                Button {
+                    registerUserActivity()
+                    openBookMind(tab: .castAndTerms, lookupTerm: text)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                        Text("Who Is This?")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial)
+                    .clipShape(Capsule())
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+            }
         }
-        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
     }
 
     private var marginNotePopoverView: some View {
@@ -2594,6 +2807,7 @@ public struct BookReaderContainerView: View {
         ann.updatedAt = Date()
         pruneAnnotationIfEmpty(ann, forPage: page)
         try? modelContext.save()
+        syncBookMindUserMetadata()
     }
 
     private func saveDrawing(_ drawingData: Data?, forPage page: Int) {
@@ -2602,6 +2816,7 @@ public struct BookReaderContainerView: View {
         ann.updatedAt = Date()
         pruneAnnotationIfEmpty(ann, forPage: page)
         try? modelContext.save()
+        syncBookMindUserMetadata()
     }
 
     private func saveMarginNote(_ note: String?, forPage page: Int, autoBookmarkIfNonEmpty: Bool) {
@@ -2616,6 +2831,7 @@ public struct BookReaderContainerView: View {
         }
         book.updatedAt = Date()
         try? modelContext.save()
+        syncBookMindUserMetadata()
     }
 }
 

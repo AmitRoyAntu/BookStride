@@ -17,6 +17,7 @@ public enum BookReaderAndBookmarkTests {
         testAnchorSlotPreservationAcrossModes()
         testJumpUndoThresholdPolicy()
         testBookStudyMarkdownExport()
+        testBookMindSpoilerFenceAndRecapAndCast()
         print("✅ BookReaderAndBookmarkTests passed successfully.\n")
     }
 
@@ -480,6 +481,67 @@ public enum BookReaderAndBookmarkTests {
         assert(md.contains("Opening earthquake scene"))
         assert(md.contains("### Page 24 *(Highlighted / Markup)*"))
         assert(md.contains("> ভয় পেলে মানুষ গল্প শোনে।"))
+    }
+
+    private static func testBookMindSpoilerFenceAndRecapAndCast() {
+        let now = Date()
+        let sixDaysAgo = Calendar.current.date(byAdding: .day, value: -6, to: now)!
+        assert(BookMindPolicy.returningGapDays(lastReadDate: sixDaysAgo, currentPage: 74, now: now) == 6)
+        assert(BookMindPolicy.returningGapDays(lastReadDate: now, currentPage: 74, now: now) == nil)
+        assert(BookMindPolicy.returningGapDays(lastReadDate: sixDaysAgo, currentPage: 2, now: now) == nil)
+
+        let pages: [Int: String] = [
+            17: "দরজায় ধড়াম করে শব্দ হলো। মাজেদা খালা ঝড়ের মতো ঘরে ঢুকলেন। কাঁদো কাঁদো গলায় বললেন, ভূমিকম্প হচ্ছে তোরা জানিস না?",
+            34: "বিকেলে বারান্দায় বসে মাজেদা খালা আর ভাইজান চা খাচ্ছিলেন। Arthur Pendelton arrived from London with a sealed letter.",
+            74: "সন্ধ্যা নামতেই মাজেদা খালা বললেন, এবার চুপচাপ বসো, পুরোনো গল্পটা শোনো। Arthur Pendelton checked his pocket watch.",
+            95: "SPOILER_SECRET_VILLAIN revealed the hidden treasure and destroyed the bridge."
+        ]
+
+        // Strict ceiling = Page 74 -> Page 95 MUST NEVER leak!
+        let recap = BookMindAnalyzer.buildRecap(
+            allPages: pages,
+            ceilingPage: 74,
+            lastReadDate: sixDaysAgo,
+            now: now,
+            bookmarkedPages: [17, 74, 99],
+            pageNotes: [74: "Earthquake tea scene", 98: "Future spoiler note"],
+            highlightedPages: [17, 92],
+            journalQuotes: [(page: 17, text: "ভূমিকম্প হচ্ছে"), (page: 95, text: "Spoiler quote")]
+        )
+        assert(recap.ceilingPage == 74)
+        assert(recap.windowStartPage == 55)
+        assert(recap.lastReadLabel.contains("Page 74"))
+        assert(recap.lastReadLabel.contains("6 days ago"))
+        assert(!recap.bullets.isEmpty, "Recap should extract salient sentence(s) from page 74")
+        assert(!recap.bullets.contains { $0.page > 74 || $0.text.contains("SPOILER_SECRET_VILLAIN") }, "Future pages must never appear in recap")
+        assert(recap.userTraces.allSatisfy { $0.pageNumber <= 74 }, "Future bookmarks/notes must never appear before ceiling")
+
+        let entities = BookMindAnalyzer.extractEntities(from: pages, ceilingPage: 74)
+        let majeda = entities.first { $0.displayName.contains("মাজেদা খালা") }
+        assert(majeda != nil, "Bengali kinship name মাজেদা খালা should be extracted")
+        assert(majeda?.firstAppearancePage == 17)
+        assert(majeda?.appearancePages == [17, 34, 74])
+
+        // Lookup for term ONLY on Page 95 must return nil when ceiling is 74!
+        let futureLookup = BookMindAnalyzer.lookupTerm("SPOILER_SECRET_VILLAIN", in: pages, ceilingPage: 74)
+        assert(futureLookup == nil, "Future page term must remain hidden behind spoiler fence")
+
+        // Advance ceiling to Page 95 -> now Page 95 unlocks cleanly
+        let unlockedLookup = BookMindAnalyzer.lookupTerm("SPOILER_SECRET_VILLAIN", in: pages, ceilingPage: 95)
+        assert(unlockedLookup?.firstAppearancePage == 95)
+
+        // Cache store persistence roundtrip
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = BookMindCacheStore(baseDirectory: tempDir)
+        let bookId = UUID()
+        var cache = BookMindBookCache(bookId: bookId)
+        cache.highestIndexedPage = 74
+        cache.pages[17] = pages[17]
+        store.saveCache(cache)
+        let loaded = store.loadCache(for: bookId)
+        assert(loaded.highestIndexedPage == 74)
+        assert(loaded.pages[17] == pages[17])
     }
 
     private static func buildStoredZipArchive(entries: [(name: String, content: Data)]) -> Data {
