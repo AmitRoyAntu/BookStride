@@ -34,6 +34,9 @@ public struct ScanQuoteSheet: View {
     @Query(sort: \Book.title) private var allBooks: [Book]
     
     public var preselectedBook: Book?
+    public var initialImage: PlatformImage?
+    public var initialExtractedText: String?
+    public var initialPageNumber: Int?
     public var onQuoteSaved: ((JournalEntry) -> Void)?
     public var onTextRecognized: ((String, Int?) -> Void)?
     
@@ -54,10 +57,16 @@ public struct ScanQuoteSheet: View {
     
     public init(
         preselectedBook: Book? = nil,
+        initialImage: PlatformImage? = nil,
+        initialExtractedText: String? = nil,
+        initialPageNumber: Int? = nil,
         onQuoteSaved: ((JournalEntry) -> Void)? = nil,
         onTextRecognized: ((String, Int?) -> Void)? = nil
     ) {
         self.preselectedBook = preselectedBook
+        self.initialImage = initialImage
+        self.initialExtractedText = initialExtractedText
+        self.initialPageNumber = initialPageNumber
         self.onQuoteSaved = onQuoteSaved
         self.onTextRecognized = onTextRecognized
     }
@@ -96,11 +105,26 @@ public struct ScanQuoteSheet: View {
             .onAppear {
                 if let book = preselectedBook {
                     selectedBookId = book.id
-                    if let curr = book.currentPage, curr > 0 {
+                }
+                if pageNumberString.isEmpty {
+                    if let initialPage = initialPageNumber, initialPage > 0 {
+                        pageNumberString = "\(initialPage)"
+                    } else if let curr = preselectedBook?.currentPage, curr > 0 {
                         pageNumberString = "\(curr)"
                     }
                 }
+                if let initialText = initialExtractedText,
+                   !initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   extractedText.isEmpty {
+                    extractedText = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    scannedImage = initialImage
+                } else if let initialImage, scannedImage == nil && extractedText.isEmpty {
+                    processImage(initialImage)
+                }
             }
+            #if os(macOS)
+            .frame(minWidth: 500, idealWidth: 560, minHeight: 540, idealHeight: 620)
+            #endif
             #if canImport(UIKit)
             .sheet(isPresented: $showingCamera) {
                 DocumentCameraScannerView { scannedImage in
@@ -310,7 +334,27 @@ public struct ScanQuoteSheet: View {
                     .cornerRadius(8)
                     
                     Spacer()
-                    
+
+                    if let existingScan = scannedImage {
+                        Menu {
+                            ForEach(OCRLanguageMode.allCases) { mode in
+                                Button {
+                                    languageMode = mode
+                                    processImage(existingScan)
+                                } label: {
+                                    Label(
+                                        mode.rawValue,
+                                        systemImage: languageMode == mode ? "checkmark" : "globe"
+                                    )
+                                }
+                            }
+                        } label: {
+                            Label(languageMode.rawValue, systemImage: "globe")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                        }
+                    }
+
                     Button {
                         scannedImage = nil
                         extractedText = ""

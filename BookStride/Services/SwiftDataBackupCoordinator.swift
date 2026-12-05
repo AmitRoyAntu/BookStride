@@ -45,6 +45,7 @@ public enum SwiftDataBackupCoordinator {
         let sessions = try context.fetch(FetchDescriptor<ReadingSession>())
         let goals = try context.fetch(FetchDescriptor<ReadingGoal>())
         let journal = try context.fetch(FetchDescriptor<JournalEntry>())
+        let annotations = try context.fetch(FetchDescriptor<BookPageAnnotation>())
         
         let bookDTOs = books.map { b in
             BookDTO(
@@ -115,6 +116,19 @@ public enum SwiftDataBackupCoordinator {
             )
         }
         
+        let annotationDTOs = annotations.map { a in
+            BookPageAnnotationDTO(
+                id: a.id,
+                bookId: a.bookId,
+                pageNumber: a.pageNumber,
+                bookmarkNote: a.bookmarkNote,
+                highlightsData: a.highlightsData,
+                drawingData: a.drawingData,
+                createdAt: a.createdAt,
+                updatedAt: a.updatedAt
+            )
+        }
+
         let folderService = SharedBackupFolderService.shared
         return BookStrideBackupPackage(
             schemaVersion: DataExportService.currentSchemaVersion,
@@ -125,7 +139,8 @@ public enum SwiftDataBackupCoordinator {
             books: bookDTOs,
             sessions: sessionDTOs,
             goals: goalDTO,
-            journalEntries: journalDTOs
+            journalEntries: journalDTOs,
+            pageAnnotations: annotationDTOs
         )
     }
     
@@ -353,6 +368,41 @@ public enum SwiftDataBackupCoordinator {
             }
         }
         
+        let existingAnnotations = try context.fetch(FetchDescriptor<BookPageAnnotation>())
+        var annotationByBookPage: [String: BookPageAnnotation] = [:]
+        for ann in existingAnnotations {
+            annotationByBookPage["\(ann.bookId.uuidString)_\(ann.pageNumber)"] = ann
+        }
+
+        for aDTO in package.pageAnnotations {
+            let resolvedBookId = dtoToLocalBook[aDTO.bookId]?.id ?? aDTO.bookId
+            let compositeKey = "\(resolvedBookId.uuidString)_\(aDTO.pageNumber)"
+            if let existing = annotationByBookPage[compositeKey] {
+                if !respectUpdatedAt || DataExportService.shouldApplyIncomingUpdate(
+                    incomingUpdatedAt: aDTO.updatedAt,
+                    localUpdatedAt: existing.updatedAt
+                ) {
+                    existing.bookmarkNote = aDTO.bookmarkNote
+                    existing.highlightsData = aDTO.highlightsData
+                    existing.drawingData = aDTO.drawingData
+                    existing.updatedAt = aDTO.updatedAt
+                }
+            } else {
+                let newAnnotation = BookPageAnnotation(
+                    id: aDTO.id,
+                    bookId: resolvedBookId,
+                    pageNumber: aDTO.pageNumber,
+                    bookmarkNote: aDTO.bookmarkNote,
+                    highlightsData: aDTO.highlightsData,
+                    drawingData: aDTO.drawingData,
+                    createdAt: aDTO.createdAt,
+                    updatedAt: aDTO.updatedAt
+                )
+                context.insert(newAnnotation)
+                annotationByBookPage[compositeKey] = newAnnotation
+            }
+        }
+
         try context.save()
         IncomingShareProcessor.refreshBookCache(in: context)
         IncomingShareProcessor.syncTodayProgressSnapshot(in: context)

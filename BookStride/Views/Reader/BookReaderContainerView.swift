@@ -18,6 +18,11 @@ public struct BookReaderContainerView: View {
     @AppStorage(ReaderPreferenceKeys.paperTheme) private var paperThemeRaw: String = ReaderPaperTheme.ivory.rawValue
     @AppStorage(ReaderPreferenceKeys.pdfLayoutMode) private var pdfLayoutRaw: String = PDFPageLayoutMode.singleSwipe.rawValue
     @AppStorage(ReaderPreferenceKeys.pdfRendererPreference) private var pdfRendererRaw: String = PDFRendererPreference.automatic.rawValue
+    @AppStorage(ReaderPreferenceKeys.enhanceScanContrast) private var enhanceScanContrast: Bool = false
+    @AppStorage(ReaderPreferenceKeys.trimScanMargins) private var trimScanMargins: Bool = false
+    @AppStorage(ReaderPreferenceKeys.landscapeSpreadEnabled) private var landscapeSpreadEnabled: Bool = true
+    @AppStorage(ReaderPreferenceKeys.autoHideToolbars) private var autoHideToolbars: Bool = true
+    @AppStorage(ReaderPreferenceKeys.pencilOnlyDrawing) private var pencilOnlyDrawing: Bool = false
     @AppStorage(ReaderPreferenceKeys.epubFontSize) private var epubFontSize: Double = 19.0
     @AppStorage(ReaderPreferenceKeys.epubLineHeight) private var epubLineHeight: Double = 1.65
     @AppStorage(ReaderPreferenceKeys.keepScreenAwake) private var keepScreenAwake: Bool = true
@@ -41,11 +46,27 @@ public struct BookReaderContainerView: View {
     @State private var currentChapterHTML: String = ""
 
     @State private var isChromeVisible: Bool = true
+    @State private var chromeAutoHideTask: Task<Void, Never>?
     @State private var showingOutlineSheet: Bool = false
     @State private var showingDisplayPopover: Bool = false
     @State private var showingGoToPagePopover: Bool = false
+    @State private var showingMarginNotePopover: Bool = false
+    @State private var marginNoteDraft: String = ""
     @State private var goToPageInput: String = ""
     @State private var pdfZoomScale: CGFloat = 1.0
+
+    // Quote Capture & Live Text Selection
+    @State private var pageSnapshotProvider: (() async -> PDFPageSnapshot?)?
+    @State private var isCapturingQuoteSnapshot: Bool = false
+    @State private var quoteCapturePayload: ReaderQuoteCapturePayload?
+    @State private var liveTextSelection: (page: Int, text: String)?
+
+    // Non-destructive Markup & Annotations
+    @State private var pageAnnotationsByPage: [Int: BookPageAnnotation] = [:]
+    @State private var isMarkupMode: Bool = false
+    @State private var activeMarkupTool: ReaderMarkupTool = .highlighter
+    @State private var activeMarkupColor: ReaderMarkupColor = .sunbeam
+
     @State private var showingRelinkImporter: Bool = false
     @State private var showingFolderLinkImporter: Bool = false
     @State private var showingOtherBookTimerAlert: Bool = false
@@ -134,7 +155,15 @@ public struct BookReaderContainerView: View {
                 readerDocumentCanvas(for: handle)
             }
 
-            if isChromeVisible {
+            if isMarkupMode && activeFormat == .pdf && shouldUsePDFium {
+                VStack {
+                    Spacer()
+                    markupFloatingToolbar
+                        .padding(.bottom, 18)
+                        .padding(.horizontal, 16)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isChromeVisible {
                 VStack(spacing: 0) {
                     topReaderToolbar
                     Spacer()
@@ -145,6 +174,15 @@ public struct BookReaderContainerView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             } else if openedHandle != nil {
                 collapsedHUDPill
+            }
+
+            if let liveSelection = liveTextSelection, !isMarkupMode {
+                VStack {
+                    Spacer()
+                    liveTextSaveQuoteBanner(page: liveSelection.page, text: liveSelection.text)
+                        .padding(.bottom, isChromeVisible ? 98 : 26)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if isAutoPausedForInactivity {
@@ -181,10 +219,40 @@ public struct BookReaderContainerView: View {
             checkInactivity(now: now)
         }
         .onDisappear {
+            chromeAutoHideTask?.cancel()
             updateIdleTimer(disabled: false)
             if !sessionClosedAlready {
                 persistAndFinalizeSessionIfNeeded()
             }
+        }
+        .onChange(of: isChromeVisible) { _, visible in
+            if visible {
+                scheduleChromeAutoHide()
+            } else {
+                chromeAutoHideTask?.cancel()
+            }
+        }
+        .onChange(of: hasActiveOverlayOrPopover) { _, hasOverlay in
+            if hasOverlay {
+                chromeAutoHideTask?.cancel()
+            } else if isChromeVisible {
+                scheduleChromeAutoHide()
+            }
+        }
+        .onChange(of: isScrubbing) { _, scrubbing in
+            if scrubbing {
+                chromeAutoHideTask?.cancel()
+            } else if isChromeVisible {
+                scheduleChromeAutoHide()
+            }
+        }
+        .sheet(item: $quoteCapturePayload) { payload in
+            ScanQuoteSheet(
+                preselectedBook: book,
+                initialImage: payload.image,
+                initialExtractedText: payload.initialText,
+                initialPageNumber: payload.pageNumber
+            )
         }
         .sheet(isPresented: $showingOutlineSheet) {
             ReaderNavigationDrawerView(
@@ -195,6 +263,8 @@ public struct BookReaderContainerView: View {
                 currentChapterIndex: currentChapterIndex,
                 currentPage: currentPageNumber,
                 isDarkTheme: theme.isDark,
+                pageNotes: pageNotesMap,
+                annotatedPages: Set(pageAnnotationsByPage.filter { $0.value.hasVisibleMarkup }.keys),
                 onSelectPage: { page in
                     showingOutlineSheet = false
                     jumpToPage(page)
@@ -207,6 +277,9 @@ public struct BookReaderContainerView: View {
                     book.toggleBookmark(forPage: page)
                     book.updatedAt = Date()
                     try? modelContext.save()
+                },
+                onUpdatePageNote: { page, updatedNote in
+                    saveMarginNote(updatedNote, forPage: page, autoBookmarkIfNonEmpty: false)
                 }
             )
         }
@@ -254,12 +327,40 @@ public struct BookReaderContainerView: View {
                     zoomScale: $pdfZoomScale,
                     layoutMode: pdfLayoutMode,
                     theme: theme,
-                    isChromeVisible: isChromeVisible,
+                    isChromeVisible: isChromeVisible && !isMarkupMode,
+                    enhanceScanContrast: enhanceScanContrast,
+                    trimScanMargins: trimScanMargins,
+                    landscapeSpreadEnabled: landscapeSpreadEnabled,
+                    isMarkupMode: isMarkupMode,
+                    activeMarkupTool: activeMarkupTool,
+                    activeMarkupColor: activeMarkupColor,
+                    pencilOnlyDrawing: pencilOnlyDrawing,
+                    pageHighlights: pageHighlightsMap,
+                    pageDrawings: pageDrawingsMap,
                     onDocumentLoaded: { pageCount, outlineNodes in
                         handlePDFDocumentLoaded(pageCount: pageCount, outlineNodes: outlineNodes)
                     },
                     onUserInteraction: {
                         registerUserActivity()
+                    },
+                    onScrollOrPageTurnInteraction: {
+                        autoHideChromeOnScrollOrTurn()
+                    },
+                    onHighlightsChanged: { pageNumber, highlights in
+                        saveHighlights(highlights, forPage: pageNumber)
+                    },
+                    onDrawingChanged: { pageNumber, drawingData in
+                        saveDrawing(drawingData, forPage: pageNumber)
+                    },
+                    onLiveTextSelectionChanged: { pageNum, selectedText in
+                        if let pageNum, let selectedText, !selectedText.isEmpty {
+                            liveTextSelection = (pageNum, selectedText)
+                        } else {
+                            liveTextSelection = nil
+                        }
+                    },
+                    onRegisterSnapshotProvider: { provider in
+                        pageSnapshotProvider = provider
                     },
                     onToggleChrome: {
                         withAnimation(BookStrideMotion.snappy) {
@@ -275,11 +376,18 @@ public struct BookReaderContainerView: View {
                     navigationRequest: $navigationRequest,
                     layoutMode: pdfLayoutMode,
                     theme: theme,
+                    landscapeSpreadEnabled: landscapeSpreadEnabled,
                     onDocumentLoaded: { pageCount, outlineNodes in
                         handlePDFDocumentLoaded(pageCount: pageCount, outlineNodes: outlineNodes)
                     },
                     onUserInteraction: {
                         registerUserActivity()
+                    },
+                    onScrollOrPageTurnInteraction: {
+                        autoHideChromeOnScrollOrTurn()
+                    },
+                    onRegisterSnapshotProvider: { provider in
+                        pageSnapshotProvider = provider
                     },
                     onToggleChrome: {
                         withAnimation(BookStrideMotion.snappy) {
@@ -351,6 +459,91 @@ public struct BookReaderContainerView: View {
             Spacer(minLength: 8)
 
             timerStatusPill
+
+            // Quote Capture (OCR / Selected Text -> Journal Quote Card)
+            if activeFormat == .pdf && pageSnapshotProvider != nil {
+                Button {
+                    registerUserActivity()
+                    captureCurrentPageQuote()
+                } label: {
+                    Group {
+                        if isCapturingQuoteSnapshot {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "quote.opening")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(
+                                    liveTextSelection != nil
+                                    ? BookStrideTheme.forestGreen
+                                    : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                                )
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(BookStrideTheme.forestGreen, lineWidth: liveTextSelection != nil ? 1.5 : 0)
+                    )
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .disabled(isCapturingQuoteSnapshot)
+                .help("Capture Quote from Page \(currentPageNumber)")
+                .accessibilityLabel("Capture Quote from Page")
+            }
+
+            // Highlight / Pencil Markup Toggle (Scanned PDFium pages)
+            if activeFormat == .pdf && shouldUsePDFium {
+                Button {
+                    registerUserActivity()
+                    withAnimation(BookStrideMotion.snappy) {
+                        isMarkupMode = true
+                        isChromeVisible = false
+                    }
+                } label: {
+                    let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
+                    Image(systemName: hasMarkupOnPage ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(
+                            hasMarkupOnPage
+                            ? BookStrideTheme.forestGreen
+                            : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                        )
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .help("Highlight & Pencil Markup")
+                .accessibilityLabel("Toggle Highlight and Pencil Markup")
+            }
+
+            // Quick Margin Note Popover
+            Button {
+                registerUserActivity()
+                marginNoteDraft = pageAnnotationsByPage[currentPageNumber]?.trimmedNote ?? ""
+                showingMarginNotePopover = true
+            } label: {
+                let hasNote = (pageAnnotationsByPage[currentPageNumber]?.trimmedNote != nil)
+                Image(systemName: hasNote ? "note.text.badge.plus" : "note.text")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(
+                        hasNote
+                        ? BookStrideTheme.streakAmber
+                        : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    )
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .popover(isPresented: $showingMarginNotePopover, arrowEdge: .top) {
+                marginNotePopoverView
+            }
+            .help("Add Margin Note for Page \(currentPageNumber)")
+            .accessibilityLabel("Page Margin Note")
 
             // Bookmark Toggle
             Button {
@@ -686,6 +879,16 @@ public struct BookReaderContainerView: View {
                     .pickerStyle(.segmented)
                     .frame(maxWidth: .infinity)
 
+                    if pdfLayoutMode == .singleSwipe {
+                        Toggle(isOn: $landscapeSpreadEnabled) {
+                            Label("Two-Page Spread (Landscape)", systemImage: "book.pages")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(primaryTextColor)
+                        }
+                        .tint(BookStrideTheme.forestGreen)
+                        .padding(.top, 2)
+                    }
+
                     if shouldUsePDFium {
                         HStack(spacing: 10) {
                             Text("Page Zoom")
@@ -729,6 +932,27 @@ public struct BookReaderContainerView: View {
                             }
                         }
                         .padding(.top, 4)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Scan Clarity & Framing")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(secondaryTextColor)
+                                .padding(.top, 4)
+
+                            Toggle(isOn: $enhanceScanContrast) {
+                                Label("Crisp Scan Ink", systemImage: "wand.and.stars")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(primaryTextColor)
+                            }
+                            .tint(BookStrideTheme.forestGreen)
+
+                            Toggle(isOn: $trimScanMargins) {
+                                Label("Trim White Margins", systemImage: "crop")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(primaryTextColor)
+                            }
+                            .tint(BookStrideTheme.forestGreen)
+                        }
                     }
 
                     Text("PDF Rendering Engine")
@@ -782,6 +1006,13 @@ public struct BookReaderContainerView: View {
 
             Divider()
 
+            Toggle(isOn: $autoHideToolbars) {
+                Label("Auto-Hide Toolbars", systemImage: "eye.slash")
+                    .font(.subheadline)
+                    .foregroundColor(primaryTextColor)
+            }
+            .tint(BookStrideTheme.forestGreen)
+
             Toggle(isOn: $keepScreenAwake) {
                 Label("Keep Screen Awake", systemImage: "sun.max")
                     .font(.subheadline)
@@ -790,7 +1021,7 @@ public struct BookReaderContainerView: View {
             .tint(BookStrideTheme.forestGreen)
         }
         .padding(18)
-        .frame(width: 344, alignment: .leading)
+        .frame(minWidth: 280, idealWidth: 340, maxWidth: 348, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -845,7 +1076,7 @@ public struct BookReaderContainerView: View {
 
     #if os(macOS)
     private func handleMacKeyPress(_ press: KeyPress) -> KeyPress.Result {
-        guard !showingOutlineSheet && !showingDisplayPopover && !showingGoToPagePopover && !isLoadingFile else {
+        guard !hasActiveOverlayOrPopover && !isLoadingFile else {
             return .ignored
         }
 
@@ -978,6 +1209,7 @@ public struct BookReaderContainerView: View {
         currentPageNumber = max(1, book.currentPage ?? 1)
         scrubberPageValue = Double(currentPageNumber)
         lastInteractionDate = Date()
+        loadAnnotationsForCurrentBook()
 
         startOrAttachReadingTimer()
         await openBookDocument()
@@ -1023,6 +1255,7 @@ public struct BookReaderContainerView: View {
             }
 
             isLoadingFile = false
+            scheduleChromeAutoHide()
         } catch {
             loadErrorMessage = error.localizedDescription
             isLoadingFile = false
@@ -1300,6 +1533,370 @@ public struct BookReaderContainerView: View {
         UIApplication.shared.isIdleTimerDisabled = disabled
         #endif
     }
+
+    // MARK: - Auto-Hide Toolbars, Quote Capture & Margin Annotations
+
+    private var hasActiveOverlayOrPopover: Bool {
+        showingOutlineSheet ||
+        showingDisplayPopover ||
+        showingGoToPagePopover ||
+        showingMarginNotePopover ||
+        showingOtherBookTimerAlert ||
+        quoteCapturePayload != nil ||
+        isMarkupMode ||
+        showingRelinkImporter ||
+        showingFolderLinkImporter
+    }
+
+    private func scheduleChromeAutoHide() {
+        chromeAutoHideTask?.cancel()
+        guard ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: autoHideToolbars,
+            isChromeVisible: isChromeVisible,
+            hasActiveOverlay: hasActiveOverlayOrPopover,
+            isScrubbing: isScrubbing
+        ) else {
+            return
+        }
+
+        let delay = ReaderAutoHidePolicy.initialHideDelaySeconds
+        chromeAutoHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            guard ReaderAutoHidePolicy.shouldAutoHide(
+                autoHideEnabled: autoHideToolbars,
+                isChromeVisible: isChromeVisible,
+                hasActiveOverlay: hasActiveOverlayOrPopover,
+                isScrubbing: isScrubbing
+            ) else {
+                return
+            }
+            withAnimation(BookStrideMotion.snappy) {
+                isChromeVisible = false
+            }
+        }
+    }
+
+    private func autoHideChromeOnScrollOrTurn() {
+        guard ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: autoHideToolbars,
+            isChromeVisible: isChromeVisible,
+            hasActiveOverlay: hasActiveOverlayOrPopover,
+            isScrubbing: isScrubbing
+        ) else {
+            return
+        }
+        chromeAutoHideTask?.cancel()
+        withAnimation(BookStrideMotion.snappy) {
+            isChromeVisible = false
+        }
+    }
+
+    private func captureCurrentPageQuote() {
+        if let active = liveTextSelection {
+            quoteCapturePayload = ReaderQuoteCapturePayload(
+                pageNumber: active.page,
+                image: nil,
+                initialText: active.text
+            )
+            return
+        }
+        guard let provider = pageSnapshotProvider else { return }
+        isCapturingQuoteSnapshot = true
+        Task {
+            let snapshot = await provider()
+            await MainActor.run {
+                isCapturingQuoteSnapshot = false
+                if let snapshot {
+                    quoteCapturePayload = ReaderQuoteCapturePayload(
+                        pageNumber: snapshot.pageNumber,
+                        image: snapshot.platformImage,
+                        initialText: snapshot.embeddedOrSelectedText
+                    )
+                }
+            }
+        }
+    }
+
+    private func liveTextSaveQuoteBanner(page: Int, text: String) -> some View {
+        Button {
+            registerUserActivity()
+            quoteCapturePayload = ReaderQuoteCapturePayload(
+                pageNumber: page,
+                image: nil,
+                initialText: text
+            )
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "quote.opening")
+                    .font(.caption.weight(.bold))
+                Text("Save Quote (p. \(page))")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(BookStrideTheme.forestGreen)
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(0.20), radius: 8, y: 3)
+        }
+        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+    }
+
+    private var marginNotePopoverView: some View {
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
+        let trimmed = marginNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Page \(currentPageNumber) Margin Note", systemImage: "note.text")
+                    .font(.headline)
+                    .foregroundColor(primaryTextColor)
+                Spacer()
+            }
+
+            TextField("Jot a quick thought or reminder...", text: $marginNoteDraft, axis: .vertical)
+                .lineLimit(2...5)
+                .textFieldStyle(.roundedBorder)
+
+            HStack {
+                if pageAnnotationsByPage[currentPageNumber]?.trimmedNote != nil {
+                    Button("Clear", role: .destructive) {
+                        showingMarginNotePopover = false
+                        saveMarginNote(nil, forPage: currentPageNumber, autoBookmarkIfNonEmpty: false)
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                Spacer()
+                Button(trimmed.isEmpty ? "Done" : "Save & Bookmark") {
+                    showingMarginNotePopover = false
+                    saveMarginNote(trimmed.isEmpty ? nil : trimmed, forPage: currentPageNumber, autoBookmarkIfNonEmpty: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(BookStrideTheme.forestGreen)
+            }
+
+            Text("Stored inside BookStride — your original PDF stays untouched.")
+                .font(.caption2)
+                .foregroundColor(secondaryTextColor)
+        }
+        .padding(16)
+        .frame(width: 300, alignment: .leading)
+    }
+
+    private var markupFloatingToolbar: some View {
+        let primaryText = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let availableTools: [ReaderMarkupTool] = {
+            #if canImport(UIKit)
+            return [.highlighter, .pen, .highlightBand, .eraser]
+            #else
+            return [.highlightBand, .eraser]
+            #endif
+        }()
+        let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                ForEach(availableTools) { tool in
+                    Button {
+                        registerUserActivity()
+                        activeMarkupTool = tool
+                    } label: {
+                        Image(systemName: tool.iconName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(activeMarkupTool == tool ? .white : primaryText)
+                            .frame(width: 34, height: 32)
+                            .background(activeMarkupTool == tool ? BookStrideTheme.forestGreen : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(tool.displayName)
+                }
+
+                Divider().frame(height: 20)
+
+                HStack(spacing: 6) {
+                    ForEach(ReaderMarkupColor.allCases) { color in
+                        let c = color.rgbComponents
+                        Button {
+                            registerUserActivity()
+                            activeMarkupColor = color
+                            if activeMarkupTool == .eraser {
+                                activeMarkupTool = .highlighter
+                            }
+                        } label: {
+                            Circle()
+                                .fill(Color(red: c.r, green: c.g, blue: c.b))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle()
+                                        .stroke(primaryText, lineWidth: activeMarkupColor == color ? 2 : 0)
+                                        .padding(-2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(color.displayName)
+                    }
+                }
+
+                #if canImport(UIKit)
+                Divider().frame(height: 20)
+
+                Button {
+                    registerUserActivity()
+                    pencilOnlyDrawing.toggle()
+                } label: {
+                    Image(systemName: pencilOnlyDrawing ? "applepencil.tip" : "hand.draw")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(pencilOnlyDrawing ? BookStrideTheme.forestGreen : primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(pencilOnlyDrawing ? BookStrideTheme.forestGreen.opacity(0.14) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(pencilOnlyDrawing ? "Apple Pencil Only" : "Finger & Apple Pencil")
+                #endif
+
+                Divider().frame(height: 20)
+
+                if hasMarkupOnPage {
+                    Button {
+                        registerUserActivity()
+                        saveHighlights([], forPage: currentPageNumber)
+                        saveDrawing(nil, forPage: currentPageNumber)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.red.opacity(0.85))
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear Markup on Page \(currentPageNumber)")
+                }
+
+                Button("Done") {
+                    registerUserActivity()
+                    withAnimation(BookStrideMotion.snappy) {
+                        isMarkupMode = false
+                        isChromeVisible = true
+                    }
+                }
+                .font(.caption.weight(.bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(BookStrideTheme.forestGreen)
+                .clipShape(Capsule())
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial)
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
+    }
+
+    // MARK: - Annotation Persistence Helpers
+
+    private var pageHighlightsMap: [Int: [PDFPageHighlightRect]] {
+        var result: [Int: [PDFPageHighlightRect]] = [:]
+        for (page, ann) in pageAnnotationsByPage {
+            let rects = ann.highlights
+            if !rects.isEmpty {
+                result[page] = rects
+            }
+        }
+        return result
+    }
+
+    private var pageDrawingsMap: [Int: Data] {
+        var result: [Int: Data] = [:]
+        for (page, ann) in pageAnnotationsByPage {
+            if let data = ann.drawingData, !data.isEmpty {
+                result[page] = data
+            }
+        }
+        return result
+    }
+
+    private var pageNotesMap: [Int: String] {
+        var result: [Int: String] = [:]
+        for (page, ann) in pageAnnotationsByPage {
+            if let note = ann.trimmedNote {
+                result[page] = note
+            }
+        }
+        return result
+    }
+
+    private func loadAnnotationsForCurrentBook() {
+        let targetId = book.id
+        let descriptor = FetchDescriptor<BookPageAnnotation>(
+            predicate: #Predicate { $0.bookId == targetId }
+        )
+        let fetched = (try? modelContext.fetch(descriptor)) ?? []
+        var map: [Int: BookPageAnnotation] = [:]
+        for ann in fetched {
+            map[ann.pageNumber] = ann
+        }
+        pageAnnotationsByPage = map
+    }
+
+    private func fetchOrCreateAnnotation(forPage page: Int) -> BookPageAnnotation {
+        if let existing = pageAnnotationsByPage[page] {
+            return existing
+        }
+        let created = BookPageAnnotation(bookId: book.id, pageNumber: page)
+        modelContext.insert(created)
+        pageAnnotationsByPage[page] = created
+        return created
+    }
+
+    private func pruneAnnotationIfEmpty(_ annotation: BookPageAnnotation, forPage page: Int) {
+        if annotation.isEffectivelyEmpty {
+            modelContext.delete(annotation)
+            pageAnnotationsByPage.removeValue(forKey: page)
+        }
+    }
+
+    private func saveHighlights(_ highlights: [PDFPageHighlightRect], forPage page: Int) {
+        let ann = fetchOrCreateAnnotation(forPage: page)
+        ann.highlights = highlights
+        ann.updatedAt = Date()
+        pruneAnnotationIfEmpty(ann, forPage: page)
+        try? modelContext.save()
+    }
+
+    private func saveDrawing(_ drawingData: Data?, forPage page: Int) {
+        let ann = fetchOrCreateAnnotation(forPage: page)
+        ann.drawingData = (drawingData?.isEmpty == false) ? drawingData : nil
+        ann.updatedAt = Date()
+        pruneAnnotationIfEmpty(ann, forPage: page)
+        try? modelContext.save()
+    }
+
+    private func saveMarginNote(_ note: String?, forPage page: Int, autoBookmarkIfNonEmpty: Bool) {
+        let normalized = BookPageAnnotationCoding.normalizedNote(note)
+        let ann = fetchOrCreateAnnotation(forPage: page)
+        ann.bookmarkNote = normalized
+        ann.updatedAt = Date()
+        pruneAnnotationIfEmpty(ann, forPage: page)
+
+        if autoBookmarkIfNonEmpty, normalized != nil, !book.isPageBookmarked(page) {
+            book.toggleBookmark(forPage: page)
+        }
+        book.updatedAt = Date()
+        try? modelContext.save()
+    }
+}
+
+private struct ReaderQuoteCapturePayload: Identifiable {
+    let id = UUID()
+    let pageNumber: Int
+    let image: PlatformImage?
+    let initialText: String?
 }
 
 // MARK: - Contents & Bookmarks Sheet
@@ -1314,11 +1911,16 @@ private struct ReaderNavigationDrawerView: View {
     let currentChapterIndex: Int
     let currentPage: Int
     let isDarkTheme: Bool
+    let pageNotes: [Int: String]
+    let annotatedPages: Set<Int>
     let onSelectPage: (Int) -> Void
     let onSelectEPUBChapter: (Int) -> Void
     let onToggleBookmark: (Int) -> Void
+    let onUpdatePageNote: (Int, String?) -> Void
 
     @State private var selectedSegment: Int = 0
+    @State private var editingNotePage: Int? = nil
+    @State private var noteEditorText: String = ""
 
     private var primaryTextColor: Color {
         isDarkTheme ? .white : BookStrideTheme.deepCharcoal
@@ -1333,7 +1935,8 @@ private struct ReaderNavigationDrawerView: View {
             VStack(spacing: 0) {
                 Picker("Section", selection: $selectedSegment) {
                     Text("Contents").tag(0)
-                    Text("Bookmarks (\(book.bookmarkedPages.count))").tag(1)
+                    let savedCount = Set(book.bookmarkedPages).union(annotatedPages).union(pageNotes.keys).count
+                    Text("Bookmarks (\(savedCount))").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .padding()
@@ -1422,41 +2025,95 @@ private struct ReaderNavigationDrawerView: View {
 
     @ViewBuilder
     private var bookmarksList: some View {
-        let pages = book.bookmarkedPages
-        if pages.isEmpty {
+        let allPages = Array(Set(book.bookmarkedPages).union(annotatedPages).union(pageNotes.keys)).sorted()
+        if allPages.isEmpty {
             emptyDrawerState(
                 icon: "bookmark",
-                title: "No Bookmarked Pages Yet",
-                subtitle: "Tap the bookmark ribbon icon in the top bar while reading to save any page with 1 tap."
+                title: "No Bookmarks or Page Notes Yet",
+                subtitle: "Tap the bookmark ribbon or margin note button in the top bar while reading to save pages and quick thoughts."
             )
         } else {
             List {
-                ForEach(pages, id: \.self) { page in
-                    HStack {
-                        Button {
-                            onSelectPage(page)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "bookmark.fill")
-                                    .foregroundColor(BookStrideTheme.streakAmber)
-                                Text("Page \(page)")
-                                    .font(.body.monospacedDigit().weight(.medium))
-                                    .foregroundColor(primaryTextColor)
-                                Spacer()
-                                if page == currentPage {
-                                    Text("Current")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundColor(BookStrideTheme.forestGreen)
+                ForEach(allPages, id: \.self) { page in
+                    let isBookmarked = book.isPageBookmarked(page)
+                    let noteText = pageNotes[page]
+                    let hasMarkup = annotatedPages.contains(page)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Button {
+                                onSelectPage(page)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isBookmarked ? "bookmark.fill" : "pencil.tip.crop.circle.fill")
+                                        .foregroundColor(isBookmarked ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                                    Text("Page \(page)")
+                                        .font(.body.monospacedDigit().weight(.medium))
+                                        .foregroundColor(primaryTextColor)
+                                    if hasMarkup {
+                                        Text("Markup")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(BookStrideTheme.forestGreen.opacity(0.14))
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                            .clipShape(Capsule())
+                                    }
+                                    Spacer()
+                                    if page == currentPage {
+                                        Text("Current")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                if editingNotePage == page {
+                                    editingNotePage = nil
+                                } else {
+                                    noteEditorText = noteText ?? ""
+                                    editingNotePage = page
+                                }
+                            } label: {
+                                Image(systemName: noteText != nil ? "square.and.pencil" : "note.text.badge.plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(secondaryTextColor)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Edit Margin Note")
                         }
-                        .buttonStyle(.plain)
+
+                        if editingNotePage == page {
+                            HStack(spacing: 8) {
+                                TextField("Margin note for page \(page)...", text: $noteEditorText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption)
+                                Button("Save") {
+                                    onUpdatePageNote(page, noteEditorText)
+                                    editingNotePage = nil
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderedProminent)
+                                .tint(BookStrideTheme.forestGreen)
+                            }
+                            .padding(.leading, 26)
+                        } else if let noteText {
+                            Text(noteText)
+                                .font(.caption)
+                                .foregroundColor(secondaryTextColor)
+                                .lineLimit(2)
+                                .padding(.leading, 26)
+                        }
                     }
                     .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            onToggleBookmark(page)
-                        } label: {
-                            Label("Remove", systemImage: "bookmark.slash")
+                        if isBookmarked {
+                            Button(role: .destructive) {
+                                onToggleBookmark(page)
+                            } label: {
+                                Label("Remove", systemImage: "bookmark.slash")
+                            }
                         }
                     }
                 }

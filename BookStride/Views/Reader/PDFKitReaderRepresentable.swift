@@ -16,28 +16,47 @@ struct ReaderPageJumpRequest: Equatable, Sendable {
     }
 }
 
+struct PDFPageSnapshot {
+    let pageNumber: Int
+    let platformImage: PlatformImage?
+    let embeddedOrSelectedText: String?
+}
+
 struct ThemedPDFReaderView: View {
     let documentURL: URL
     @Binding var currentPage: Int
     @Binding var navigationRequest: ReaderPageJumpRequest?
     let layoutMode: PDFPageLayoutMode
     let theme: ReaderPaperTheme
+    var landscapeSpreadEnabled: Bool = true
     let onDocumentLoaded: (_ pageCount: Int, _ outline: [PDFOutlineNode]) -> Void
     let onUserInteraction: () -> Void
+    var onScrollOrPageTurnInteraction: (() -> Void)? = nil
+    var onRegisterSnapshotProvider: ((@escaping () async -> PDFPageSnapshot?) -> Void)? = nil
     let onToggleChrome: () -> Void
 
     var body: some View {
-        PDFKitReaderRepresentable(
-            documentURL: documentURL,
-            currentPage: $currentPage,
-            navigationRequest: $navigationRequest,
-            layoutMode: layoutMode,
-            theme: theme,
-            onDocumentLoaded: onDocumentLoaded,
-            onUserInteraction: onUserInteraction,
-            onToggleChrome: onToggleChrome
-        )
-        .modifier(PDFPaperThemeModifier(theme: theme))
+        GeometryReader { geo in
+            let useTwoPageSpread = ReaderTrackingHelper.shouldUseTwoPageSpread(
+                viewportSize: geo.size,
+                layoutMode: layoutMode,
+                isEnabled: landscapeSpreadEnabled
+            )
+            PDFKitReaderRepresentable(
+                documentURL: documentURL,
+                currentPage: $currentPage,
+                navigationRequest: $navigationRequest,
+                layoutMode: layoutMode,
+                useTwoPageSpread: useTwoPageSpread,
+                theme: theme,
+                onDocumentLoaded: onDocumentLoaded,
+                onUserInteraction: onUserInteraction,
+                onScrollOrPageTurnInteraction: onScrollOrPageTurnInteraction,
+                onRegisterSnapshotProvider: onRegisterSnapshotProvider,
+                onToggleChrome: onToggleChrome
+            )
+            .modifier(PDFPaperThemeModifier(theme: theme))
+        }
     }
 }
 
@@ -70,9 +89,12 @@ struct PDFKitReaderRepresentable: UIViewRepresentable {
     @Binding var currentPage: Int
     @Binding var navigationRequest: ReaderPageJumpRequest?
     let layoutMode: PDFPageLayoutMode
+    let useTwoPageSpread: Bool
     let theme: ReaderPaperTheme
     let onDocumentLoaded: (_ pageCount: Int, _ outline: [PDFOutlineNode]) -> Void
     let onUserInteraction: () -> Void
+    let onScrollOrPageTurnInteraction: (() -> Void)?
+    let onRegisterSnapshotProvider: ((@escaping () async -> PDFPageSnapshot?) -> Void)?
     let onToggleChrome: () -> Void
 
     func makeCoordinator() -> PDFKitCoordinator {
@@ -83,6 +105,7 @@ struct PDFKitReaderRepresentable: UIViewRepresentable {
                         self.currentPage = page
                     }
                     self.onUserInteraction()
+                    self.onScrollOrPageTurnInteraction?()
                 }
             },
             onDocumentLoaded: onDocumentLoaded,
@@ -107,10 +130,20 @@ struct PDFKitReaderRepresentable: UIViewRepresentable {
         tap.delegate = context.coordinator
         pdfView.addGestureRecognizer(tap)
 
+        let coord = context.coordinator
+        DispatchQueue.main.async {
+            self.onRegisterSnapshotProvider?({
+                await MainActor.run {
+                    coord.captureCurrentPageSnapshot()
+                }
+            })
+        }
+
         context.coordinator.configure(
             pdfView: pdfView,
             documentURL: documentURL,
             layoutMode: layoutMode,
+            useTwoPageSpread: useTwoPageSpread,
             theme: theme,
             initialPage: currentPage
         )
@@ -122,6 +155,7 @@ struct PDFKitReaderRepresentable: UIViewRepresentable {
             pdfView: pdfView,
             documentURL: documentURL,
             layoutMode: layoutMode,
+            useTwoPageSpread: useTwoPageSpread,
             theme: theme,
             initialPage: currentPage
         )
@@ -141,9 +175,12 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
     @Binding var currentPage: Int
     @Binding var navigationRequest: ReaderPageJumpRequest?
     let layoutMode: PDFPageLayoutMode
+    let useTwoPageSpread: Bool
     let theme: ReaderPaperTheme
     let onDocumentLoaded: (_ pageCount: Int, _ outline: [PDFOutlineNode]) -> Void
     let onUserInteraction: () -> Void
+    let onScrollOrPageTurnInteraction: (() -> Void)?
+    let onRegisterSnapshotProvider: ((@escaping () async -> PDFPageSnapshot?) -> Void)?
     let onToggleChrome: () -> Void
 
     func makeCoordinator() -> PDFKitCoordinator {
@@ -154,6 +191,7 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
                         self.currentPage = page
                     }
                     self.onUserInteraction()
+                    self.onScrollOrPageTurnInteraction?()
                 }
             },
             onDocumentLoaded: onDocumentLoaded,
@@ -170,10 +208,20 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
         pdfView.pageBreakMargins = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         context.coordinator.attach(to: pdfView)
 
+        let coord = context.coordinator
+        DispatchQueue.main.async {
+            self.onRegisterSnapshotProvider?({
+                await MainActor.run {
+                    coord.captureCurrentPageSnapshot()
+                }
+            })
+        }
+
         context.coordinator.configure(
             pdfView: pdfView,
             documentURL: documentURL,
             layoutMode: layoutMode,
+            useTwoPageSpread: useTwoPageSpread,
             theme: theme,
             initialPage: currentPage
         )
@@ -185,6 +233,7 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
             pdfView: pdfView,
             documentURL: documentURL,
             layoutMode: layoutMode,
+            useTwoPageSpread: useTwoPageSpread,
             theme: theme,
             initialPage: currentPage
         )
@@ -210,6 +259,7 @@ final class PDFKitCoordinator: NSObject {
     private weak var observedPDFView: PDFView?
     private var loadedDocumentURL: URL?
     private var currentLayoutMode: PDFPageLayoutMode?
+    private var currentUseTwoPageSpread: Bool?
     private var lastAppliedTheme: ReaderPaperTheme?
     private var hasAppliedInitialFitScale = false
     private var lastHandledJumpNonce: UUID?
@@ -255,13 +305,14 @@ final class PDFKitCoordinator: NSObject {
         pdfView: PDFView,
         documentURL: URL,
         layoutMode: PDFPageLayoutMode,
+        useTwoPageSpread: Bool,
         theme: ReaderPaperTheme,
         initialPage: Int
     ) {
         applyThemeIfNeeded(theme, to: pdfView)
 
         let needsDocumentLoad = (loadedDocumentURL != documentURL || pdfView.document == nil)
-        let needsLayoutUpdate = (currentLayoutMode != layoutMode)
+        let needsLayoutUpdate = (currentLayoutMode != layoutMode || currentUseTwoPageSpread != useTwoPageSpread)
 
         if needsDocumentLoad {
             loadedDocumentURL = documentURL
@@ -271,7 +322,7 @@ final class PDFKitCoordinator: NSObject {
             // Apply display mode and usePageViewController BEFORE assigning the document
             // so PDFKit does not rebuild its internal page controller and reset to page 1.
             if needsLayoutUpdate {
-                applyLayoutMode(layoutMode, to: pdfView)
+                applyLayoutMode(layoutMode, useTwoPageSpread: useTwoPageSpread, to: pdfView)
             }
 
             if let document = PDFDocument(url: documentURL) {
@@ -303,7 +354,7 @@ final class PDFKitCoordinator: NSObject {
             }
 
             isApplyingProgrammaticNavigation = true
-            applyLayoutMode(layoutMode, to: pdfView)
+            applyLayoutMode(layoutMode, useTwoPageSpread: useTwoPageSpread, to: pdfView)
             pendingAnchorPageIndex = preservedIndex
             anchorRetryCount = 0
         }
@@ -342,21 +393,32 @@ final class PDFKitCoordinator: NSObject {
         #endif
     }
 
-    private func applyLayoutMode(_ layoutMode: PDFPageLayoutMode, to pdfView: PDFView) {
+    private func applyLayoutMode(_ layoutMode: PDFPageLayoutMode, useTwoPageSpread: Bool, to pdfView: PDFView) {
         currentLayoutMode = layoutMode
+        currentUseTwoPageSpread = useTwoPageSpread
         switch layoutMode {
         case .singleSwipe:
             pdfView.displayDirection = .horizontal
-            pdfView.displayMode = .singlePage
-            #if canImport(UIKit)
-            pdfView.usePageViewController(true, withViewOptions: nil)
-            #endif
+            if useTwoPageSpread {
+                #if canImport(UIKit)
+                pdfView.usePageViewController(false, withViewOptions: nil)
+                #endif
+                pdfView.displayMode = .twoUp
+                pdfView.displaysAsBook = true
+            } else {
+                pdfView.displayMode = .singlePage
+                pdfView.displaysAsBook = false
+                #if canImport(UIKit)
+                pdfView.usePageViewController(true, withViewOptions: nil)
+                #endif
+            }
         case .continuousScroll:
             #if canImport(UIKit)
             pdfView.usePageViewController(false, withViewOptions: nil)
             #endif
             pdfView.displayDirection = .vertical
             pdfView.displayMode = .singlePageContinuous
+            pdfView.displaysAsBook = false
         }
         pdfView.autoScales = true
     }
@@ -460,6 +522,33 @@ final class PDFKitCoordinator: NSObject {
         DispatchQueue.main.async {
             self.onUserInteraction()
         }
+    }
+
+    func captureCurrentPageSnapshot() -> PDFPageSnapshot? {
+        guard let pdfView = observedPDFView,
+              let doc = pdfView.document,
+              let page = pdfView.currentPage else {
+            return nil
+        }
+        let idx = doc.index(for: page)
+        let oneBased = idx == NSNotFound ? 1 : ReaderTrackingHelper.oneBasedPage(fromPDFIndex: idx, pageCount: doc.pageCount)
+
+        let selectedText = pdfView.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounds = page.bounds(for: .mediaBox)
+        let longest = max(bounds.width, bounds.height, 1)
+        let scale = 1800.0 / longest
+        let thumbSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let rendered = page.thumbnail(of: thumbSize, for: .mediaBox)
+
+        let pageText = (selectedText?.isEmpty == false)
+            ? selectedText
+            : page.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return PDFPageSnapshot(
+            pageNumber: oneBased,
+            platformImage: rendered,
+            embeddedOrSelectedText: (pageText?.isEmpty == false) ? pageText : nil
+        )
     }
 
     private static func extractOutline(from document: PDFDocument) -> [PDFOutlineNode] {

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 public enum BookReaderAndBookmarkTests {
     public static func runAllTests() {
@@ -9,6 +10,10 @@ public enum BookReaderAndBookmarkTests {
         testEPUBChapterAndHTMLExtraction()
         testBookFileBookmarkServiceZeroCopyDiscoveryAndOpen()
         testJPEG2000StreamDetection()
+        testSpreadGroupingAndViewportRules()
+        testScanContrastTrimAndThemeProcessing()
+        testPageAnnotationCodingAndBackupRoundtrip()
+        testAutoHidePolicyRules()
         print("✅ BookReaderAndBookmarkTests passed successfully.\n")
     }
 
@@ -247,6 +252,175 @@ public enum BookReaderAndBookmarkTests {
 
         assert(PDFRendererPreference(rawValue: "automatic") == .automatic)
         assert(PDFRendererPreference(rawValue: "pdfium") == .pdfium)
+    }
+
+    private static func testSpreadGroupingAndViewportRules() {
+        assert(ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: 0).isEmpty)
+        assert(ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: 1) == [[1]])
+        assert(ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: 4) == [[1], [2, 3], [4]])
+        assert(ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: 5) == [[1], [2, 3], [4, 5]])
+
+        assert(ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: 1, pageCount: 5) == 1)
+        assert(ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: 2, pageCount: 5) == 2)
+        assert(ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: 3, pageCount: 5) == 2)
+        assert(ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: 5, pageCount: 5) == 4)
+
+        // iPad Landscape -> spread enabled in singleSwipe; iPad Portrait & Continuous -> single column
+        assert(ReaderTrackingHelper.shouldUseTwoPageSpread(
+            viewportSize: CGSize(width: 1180, height: 820),
+            layoutMode: .singleSwipe,
+            isEnabled: true
+        ))
+        assert(!ReaderTrackingHelper.shouldUseTwoPageSpread(
+            viewportSize: CGSize(width: 820, height: 1180),
+            layoutMode: .singleSwipe,
+            isEnabled: true
+        ))
+        assert(!ReaderTrackingHelper.shouldUseTwoPageSpread(
+            viewportSize: CGSize(width: 1180, height: 820),
+            layoutMode: .continuousScroll,
+            isEnabled: true
+        ))
+        assert(!ReaderTrackingHelper.shouldUseTwoPageSpread(
+            viewportSize: CGSize(width: 1180, height: 820),
+            layoutMode: .singleSwipe,
+            isEnabled: false
+        ))
+    }
+
+    private static func testScanContrastTrimAndThemeProcessing() {
+        let w = 240
+        let h = 360
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            assert(false, "Failed to allocate synthetic scan bitmap")
+            return
+        }
+
+        // Fill white paper, then paint dark ink ONLY in top-shifted interior block
+        // CGContext user space has y=0 at bottom -> y: 160..<320 sits near TOP of CGImage
+        ctx.setFillColor(red: 0.94, green: 0.93, blue: 0.90, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1.0)
+        ctx.fill(CGRect(x: 50, y: 160, width: 140, height: 160))
+
+        guard let sourceImage = ctx.makeImage() else {
+            assert(false, "Failed to snapshot synthetic scan image")
+            return
+        }
+
+        let cropNorm = PDFScanImageProcessor.detectContentCropRect(in: sourceImage)
+        assert(cropNorm.minX > 0.12 && cropNorm.maxX < 0.88, "Left/right wide margins should trim cleanly, got \(cropNorm)")
+        assert(cropNorm.minY < 0.20 && cropNorm.maxY < 0.65, "Top-shifted ink box should preserve top and crop empty bottom, got \(cropNorm)")
+
+        let trimmed = PDFScanImageProcessor.trimWhiteMargins(sourceImage)
+        assert(trimmed.width < sourceImage.width && trimmed.height < sourceImage.height, "Trimmed scan should reduce dimensions")
+
+        let enhanced = PDFScanImageProcessor.enhanceScanContrast(sourceImage)
+        assert(enhanced.width == sourceImage.width && enhanced.height == sourceImage.height)
+
+        let twilight = PDFScanImageProcessor.themedCGImage(enhanced, theme: .twilight)
+        assert(twilight.width == sourceImage.width && twilight.height == sourceImage.height)
+
+        let sepia = PDFScanImageProcessor.themedCGImage(enhanced, theme: .sepia)
+        assert(sepia.width == sourceImage.width && sepia.height == sourceImage.height)
+    }
+
+    private static func testPageAnnotationCodingAndBackupRoundtrip() {
+        let highlight = PDFPageHighlightRect(
+            x: 0.12,
+            y: 0.28,
+            width: 0.72,
+            height: 0.08,
+            colorHex: ReaderMarkupColor.sunbeam.rawValue
+        )
+        let encodedHighlights = BookPageAnnotationCoding.encodeHighlights([highlight])
+        assert(encodedHighlights != nil)
+
+        let decodedHighlights = BookPageAnnotationCoding.decodeHighlights(from: encodedHighlights)
+        assert(decodedHighlights.count == 1)
+        assert(abs(decodedHighlights[0].x - 0.12) < 0.0001)
+        assert(decodedHighlights[0].colorHex == ReaderMarkupColor.sunbeam.rawValue)
+
+        assert(BookPageAnnotationCoding.normalizedNote("   \n ") == nil)
+        assert(BookPageAnnotationCoding.normalizedNote("  Key passage  ") == "Key passage")
+        assert(BookPageAnnotationCoding.isEffectivelyEmpty(note: "  ", highlightsData: nil, drawingData: Data()))
+        assert(!BookPageAnnotationCoding.isEffectivelyEmpty(note: "Check footnote", highlightsData: nil, drawingData: nil))
+
+        // Out-of-bounds highlight normalization clamping
+        let clamped = PDFPageHighlightRect(x: -0.2, y: 0.9, width: 0.5, height: 0.4)
+        assert(clamped.x == 0.0)
+        assert(abs(clamped.y - 0.9) < 0.0001)
+        assert(abs(clamped.height - 0.1) < 0.0001)
+
+        // Backup package roundtrip + legacy backup missing `pageAnnotations` key compatibility
+        let bookId = UUID()
+        let annDTO = BookPageAnnotationDTO(
+            bookId: bookId,
+            pageNumber: 42,
+            bookmarkNote: "First meeting scene",
+            highlightsData: encodedHighlights,
+            drawingData: Data([0xAA, 0xBB, 0xCC])
+        )
+        let pkg = BookStrideBackupPackage(
+            books: [BookDTO(id: bookId, title: "Gora")],
+            pageAnnotations: [annDTO]
+        )
+        let jsonData = try! DataExportService.exportBackupToData(pkg)
+        let decodedPkg = try! DataExportService.parseAndValidateJSON(jsonData)
+        assert(decodedPkg.pageAnnotations.count == 1)
+        assert(decodedPkg.pageAnnotations[0].pageNumber == 42)
+        assert(decodedPkg.pageAnnotations[0].bookmarkNote == "First meeting scene")
+
+        let legacyBackupJSON = """
+        {
+          "schemaVersion": 1,
+          "appVersion": "1.0.0",
+          "exportedAt": "2026-11-01T10:00:00Z",
+          "books": [{ "title": "Legacy Book" }],
+          "sessions": [],
+          "journalEntries": []
+        }
+        """.data(using: .utf8)!
+        let legacyPkg = try! DataExportService.parseAndValidateJSON(legacyBackupJSON)
+        assert(legacyPkg.pageAnnotations.isEmpty, "Legacy backups without pageAnnotations should decode cleanly")
+    }
+
+    private static func testAutoHidePolicyRules() {
+        assert(ReaderAutoHidePolicy.initialHideDelaySeconds == 3.0)
+        assert(ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: true,
+            isChromeVisible: true,
+            hasActiveOverlay: false,
+            isScrubbing: false
+        ))
+        assert(!ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: false,
+            isChromeVisible: true,
+            hasActiveOverlay: false,
+            isScrubbing: false
+        ))
+        assert(!ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: true,
+            isChromeVisible: true,
+            hasActiveOverlay: true,
+            isScrubbing: false
+        ))
+        assert(!ReaderAutoHidePolicy.shouldAutoHide(
+            autoHideEnabled: true,
+            isChromeVisible: true,
+            hasActiveOverlay: false,
+            isScrubbing: true
+        ))
     }
 
     private static func buildStoredZipArchive(entries: [(name: String, content: Data)]) -> Data {

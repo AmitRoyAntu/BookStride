@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum ReaderPaperTheme: String, CaseIterable, Codable, Sendable, Identifiable {
     case ivory
@@ -93,6 +94,11 @@ enum ReaderPreferenceKeys {
     static let paperTheme = "BookStride_Reader_PaperTheme"
     static let pdfLayoutMode = "BookStride_Reader_PDFLayoutMode"
     static let pdfRendererPreference = "BookStride_Reader_PDFRendererPreference"
+    static let enhanceScanContrast = "BookStride_Reader_EnhanceScanContrast"
+    static let trimScanMargins = "BookStride_Reader_TrimScanMargins"
+    static let landscapeSpreadEnabled = "BookStride_Reader_LandscapeSpreadEnabled"
+    static let autoHideToolbars = "BookStride_Reader_AutoHideToolbars"
+    static let pencilOnlyDrawing = "BookStride_Reader_PencilOnlyDrawing"
     static let epubFontSize = "BookStride_Reader_EPUBFontSize"
     static let epubLineHeight = "BookStride_Reader_EPUBLineHeight"
     static let keepScreenAwake = "BookStride_Reader_KeepScreenAwake"
@@ -183,6 +189,41 @@ enum ReaderTrackingHelper {
         now.timeIntervalSince(lastInteraction) >= thresholdSeconds
     }
 
+    /// Builds book-style 2-page spread groupings (`[1]`, `[2, 3]`, `[4, 5]`, ...) matching Apple Books & `PDFView.displaysAsBook`.
+    static func pdfTwoPageSpreads(pageCount: Int) -> [[Int]] {
+        guard pageCount > 0 else { return [] }
+        var spreads: [[Int]] = [[1]]
+        var nextPage = 2
+        while nextPage <= pageCount {
+            if nextPage + 1 <= pageCount {
+                spreads.append([nextPage, nextPage + 1])
+            } else {
+                spreads.append([nextPage])
+            }
+            nextPage += 2
+        }
+        return spreads
+    }
+
+    /// Maps any 1-based page number to the anchor ID (leading page) of its two-page book spread.
+    static func pdfSpreadRepresentativePage(forPage page: Int, pageCount: Int) -> Int {
+        guard pageCount > 0 else { return 1 }
+        let clamped = max(1, min(pageCount, page))
+        if clamped == 1 { return 1 }
+        // Pages [2, 3] -> 2, [4, 5] -> 4, ...
+        return clamped % 2 == 0 ? clamped : clamped - 1
+    }
+
+    /// Activates landscape two-page spread only in paged mode on wide landscape screens (iPad landscape / desktop window).
+    static func shouldUseTwoPageSpread(
+        viewportSize: CGSize,
+        layoutMode: PDFPageLayoutMode,
+        isEnabled: Bool
+    ) -> Bool {
+        guard layoutMode == .singleSwipe, isEnabled else { return false }
+        return viewportSize.width > viewportSize.height && viewportSize.width >= 760
+    }
+
     /// Scans raw PDF bytes in memory for `/JPXDecode` (JPEG 2000) stream markers.
     static func pdfDataContainsJPEG2000(_ data: Data) -> Bool {
         data.range(of: Data("/JPXDecode".utf8)) != nil
@@ -218,5 +259,150 @@ enum ReaderTrackingHelper {
             }
         }
         return false
+    }
+}
+
+// MARK: - Non-Destructive Page Markup & Auto-Hide Policy
+
+public enum ReaderMarkupTool: String, CaseIterable, Codable, Sendable, Identifiable {
+    case highlighter
+    case pen
+    case highlightBand
+    case eraser
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .highlighter: return "Highlighter"
+        case .pen: return "Pen"
+        case .highlightBand: return "Highlight Box"
+        case .eraser: return "Eraser"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .highlighter: return "highlighter"
+        case .pen: return "pencil.tip"
+        case .highlightBand: return "rectangle.dashed"
+        case .eraser: return "eraser"
+        }
+    }
+}
+
+public enum ReaderMarkupColor: String, CaseIterable, Codable, Sendable, Identifiable {
+    case sunbeam = "FDE047"
+    case meadow = "86EFAC"
+    case coral = "FDA4AF"
+    case sky = "7DD3FC"
+    case inkBlue = "1E40AF"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .sunbeam: return "Amber Yellow"
+        case .meadow: return "Sage Green"
+        case .coral: return "Coral Rose"
+        case .sky: return "Sky Blue"
+        case .inkBlue: return "Ink Blue"
+        }
+    }
+
+    public var rgbComponents: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .sunbeam: return (0.992, 0.878, 0.278)
+        case .meadow: return (0.525, 0.937, 0.675)
+        case .coral: return (0.992, 0.643, 0.686)
+        case .sky: return (0.490, 0.827, 0.988)
+        case .inkBlue: return (0.118, 0.251, 0.686)
+        }
+    }
+
+    public static func fromHex(_ hex: String) -> ReaderMarkupColor {
+        let cleaned = hex.replacingOccurrences(of: "#", with: "").uppercased()
+        return ReaderMarkupColor(rawValue: cleaned) ?? .sunbeam
+    }
+}
+
+/// Resolution-independent highlight rectangle stored in normalized page space (`0.0 ... 1.0`, top-left origin).
+public struct PDFPageHighlightRect: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var colorHex: String
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        colorHex: String = ReaderMarkupColor.sunbeam.rawValue,
+        createdAt: Date = Date()
+    ) {
+        let clampedX = max(0, min(1, x))
+        let clampedY = max(0, min(1, y))
+        self.id = id
+        self.x = clampedX
+        self.y = clampedY
+        self.width = max(0, min(1 - clampedX, width))
+        self.height = max(0, min(1 - clampedY, height))
+        self.colorHex = colorHex
+        self.createdAt = createdAt
+    }
+
+    public var normalizedCGRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+public enum BookPageAnnotationCoding {
+    public static func encodeHighlights(_ rects: [PDFPageHighlightRect]) -> Data? {
+        guard !rects.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try? encoder.encode(rects)
+    }
+
+    public static func decodeHighlights(from data: Data?) -> [PDFPageHighlightRect] {
+        guard let data, !data.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([PDFPageHighlightRect].self, from: data)) ?? []
+    }
+
+    public static func normalizedNote(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func isEffectivelyEmpty(
+        note: String?,
+        highlightsData: Data?,
+        drawingData: Data?
+    ) -> Bool {
+        let hasNote = normalizedNote(note) != nil
+        let hasHighlights = !decodeHighlights(from: highlightsData).isEmpty
+        let hasDrawing = (drawingData?.isEmpty == false)
+        return !hasNote && !hasHighlights && !hasDrawing
+    }
+}
+
+public enum ReaderAutoHidePolicy {
+    public static let initialHideDelaySeconds: TimeInterval = 3.0
+
+    public static func shouldAutoHide(
+        autoHideEnabled: Bool,
+        isChromeVisible: Bool,
+        hasActiveOverlay: Bool,
+        isScrubbing: Bool
+    ) -> Bool {
+        autoHideEnabled && isChromeVisible && !hasActiveOverlay && !isScrubbing
     }
 }

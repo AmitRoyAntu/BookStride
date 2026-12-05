@@ -12,15 +12,26 @@ private enum PDFiumLibraryInitializer {
 
 private final class PDFiumDocumentHandle: @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "com.bookstride.pdfium.render", qos: .userInitiated)
-    private let pageCache = NSCache<NSNumber, CGImage>()
+    private let pageCache = NSCache<NSString, CGImage>()
     private var rawDocument: FPDF_DOCUMENT?
     private(set) var pageCount: Int = 0
     private(set) var pageSizes: [CGSize] = []
     private(set) var outlineNodes: [PDFOutlineNode] = []
 
+    #if os(macOS)
+    static let defaultMaxPixelDimension = 2200
+    #else
+    static let defaultMaxPixelDimension = 1800
+    #endif
+    static let highResMaxPixelDimension = 3000
+
     init() {
         _ = PDFiumLibraryInitializer.ensureInitialized
-        pageCache.countLimit = 10
+        pageCache.countLimit = 14
+    }
+
+    private static func cacheKeyString(pageNumber: Int, options: PDFScanProcessingOptions) -> String {
+        "\(pageNumber)_\(options.cacheSuffix)"
     }
 
     deinit {
@@ -76,18 +87,13 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
         }
     }
 
-    func cachedImage(forPageOneBased pageNumber: Int) -> CGImage? {
-        pageCache.object(forKey: NSNumber(value: pageNumber))
+    func cachedImage(forPageOneBased pageNumber: Int, options: PDFScanProcessingOptions) -> CGImage? {
+        pageCache.object(forKey: Self.cacheKeyString(pageNumber: pageNumber, options: options) as NSString)
     }
 
-    #if os(macOS)
-    static let defaultMaxPixelDimension = 2200
-    #else
-    static let defaultMaxPixelDimension = 1800
-    #endif
-
-    func renderPage(oneBasedPage pageNumber: Int, maxPixelDimension: Int = PDFiumDocumentHandle.defaultMaxPixelDimension) async -> CGImage? {
-        if let cached = pageCache.object(forKey: NSNumber(value: pageNumber)) {
+    func renderPage(oneBasedPage pageNumber: Int, options: PDFScanProcessingOptions) async -> CGImage? {
+        let keyString = Self.cacheKeyString(pageNumber: pageNumber, options: options)
+        if let cached = pageCache.object(forKey: keyString as NSString) {
             return cached
         }
         return await withCheckedContinuation { continuation in
@@ -96,7 +102,8 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
                     continuation.resume(returning: nil)
                     return
                 }
-                if let cached = self.pageCache.object(forKey: NSNumber(value: pageNumber)) {
+                let nsKey = keyString as NSString
+                if let cached = self.pageCache.object(forKey: nsKey) {
                     continuation.resume(returning: cached)
                     return
                 }
@@ -112,7 +119,7 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
                 let pageW = max(1.0, CGFloat(FPDF_GetPageWidthF(page)))
                 let pageH = max(1.0, CGFloat(FPDF_GetPageHeightF(page)))
                 let longestSide = max(pageW, pageH)
-                let scale = CGFloat(maxPixelDimension) / longestSide
+                let scale = CGFloat(options.maxPixelDimension) / longestSide
                 let pixelWidth = max(1, Int((pageW * scale).rounded()))
                 let pixelHeight = max(1, Int((pageH * scale).rounded()))
 
@@ -165,9 +172,10 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
                     FPDF_ANNOT
                 )
 
-                if let image = cgContext.makeImage() {
-                    self.pageCache.setObject(image, forKey: NSNumber(value: pageNumber))
-                    continuation.resume(returning: image)
+                if let rawImage = cgContext.makeImage() {
+                    let processed = PDFScanImageProcessor.process(cgImage: rawImage, options: options)
+                    self.pageCache.setObject(processed, forKey: nsKey)
+                    continuation.resume(returning: processed)
                 } else {
                     continuation.resume(returning: nil)
                 }
@@ -241,13 +249,38 @@ struct PDFiumReaderView: View {
     let layoutMode: PDFPageLayoutMode
     let theme: ReaderPaperTheme
     let isChromeVisible: Bool
+    var enhanceScanContrast: Bool = false
+    var trimScanMargins: Bool = false
+    var landscapeSpreadEnabled: Bool = true
+    var isMarkupMode: Bool = false
+    var activeMarkupTool: ReaderMarkupTool = .highlighter
+    var activeMarkupColor: ReaderMarkupColor = .sunbeam
+    var pencilOnlyDrawing: Bool = false
+    var pageHighlights: [Int: [PDFPageHighlightRect]] = [:]
+    var pageDrawings: [Int: Data] = [:]
     let onDocumentLoaded: (_ pageCount: Int, _ outline: [PDFOutlineNode]) -> Void
     let onUserInteraction: () -> Void
+    var onScrollOrPageTurnInteraction: (() -> Void)? = nil
+    var onHighlightsChanged: (_ pageNumber: Int, _ highlights: [PDFPageHighlightRect]) -> Void = { _, _ in }
+    var onDrawingChanged: (_ pageNumber: Int, _ drawingData: Data?) -> Void = { _, _ in }
+    var onLiveTextSelectionChanged: (_ pageNumber: Int?, _ selectedText: String?) -> Void = { _, _ in }
+    var onRegisterSnapshotProvider: ((@escaping () async -> PDFPageSnapshot?) -> Void)? = nil
     let onToggleChrome: () -> Void
 
     @StateObject private var model = PDFiumViewModel()
     @State private var scrolledPageID: Int?
     @State private var didInitialScroll: Bool = false
+    @State private var activeLiveTextSelection: (page: Int, text: String)? = nil
+
+    private func processingOptions(highRes: Bool = false) -> PDFScanProcessingOptions {
+        PDFScanProcessingOptions(
+            enhanceContrast: enhanceScanContrast,
+            trimMargins: trimScanMargins,
+            maxPixelDimension: highRes
+                ? PDFiumDocumentHandle.highResMaxPixelDimension
+                : PDFiumDocumentHandle.defaultMaxPixelDimension
+        )
+    }
 
     var body: some View {
         Group {
@@ -274,22 +307,47 @@ struct PDFiumReaderView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.pageCount > 0 {
                 GeometryReader { geo in
+                    let useTwoPageSpread = ReaderTrackingHelper.shouldUseTwoPageSpread(
+                        viewportSize: geo.size,
+                        layoutMode: layoutMode,
+                        isEnabled: landscapeSpreadEnabled
+                    )
                     ScrollViewReader { scrollProxy in
                         Group {
                             if layoutMode == .singleSwipe {
-                                horizontalPagedReader(geo: geo, scrollProxy: scrollProxy)
+                                horizontalPagedReader(
+                                    geo: geo,
+                                    scrollProxy: scrollProxy,
+                                    useTwoPageSpread: useTwoPageSpread
+                                )
                             } else {
-                                verticalContinuousReader(geo: geo, scrollProxy: scrollProxy)
+                                verticalContinuousReader(
+                                    geo: geo,
+                                    scrollProxy: scrollProxy
+                                )
                             }
                         }
                         .onChange(of: navigationRequest) { _, request in
                             guard let request, model.pageCount > 0 else { return }
                             let target = min(max(1, request.page), model.pageCount)
+                            let scrollID = useTwoPageSpread
+                                ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: target, pageCount: model.pageCount)
+                                : target
                             let anchor: UnitPoint = layoutMode == .singleSwipe ? .center : .top
-                            scrollProxy.scrollTo(target, anchor: anchor)
-                            scrolledPageID = target
-                            model.prefetchAround(page: target)
+                            scrollProxy.scrollTo(scrollID, anchor: anchor)
+                            scrolledPageID = scrollID
+                            model.prefetchAround(page: target, options: processingOptions(), includeSpread: useTwoPageSpread)
                             navigationRequest = nil
+                        }
+                        .onChange(of: useTwoPageSpread) { _, newSpread in
+                            guard model.pageCount > 0 else { return }
+                            let anchorID = newSpread
+                                ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount)
+                                : currentPage
+                            DispatchQueue.main.async {
+                                scrollProxy.scrollTo(anchorID, anchor: .center)
+                                scrolledPageID = anchorID
+                            }
                         }
                     }
                 }
@@ -300,9 +358,21 @@ struct PDFiumReaderView: View {
             await model.loadDocument(url: documentURL)
             if model.pageCount > 0 {
                 let target = min(max(1, currentPage), model.pageCount)
+                model.trackedPageNumber = target
+                model.currentProcessingOptions = processingOptions(highRes: false)
                 scrolledPageID = target
                 onDocumentLoaded(model.pageCount, model.outline)
+                registerSnapshotClosure()
             }
+        }
+        .onChange(of: currentPage) { _, newPage in
+            model.trackedPageNumber = newPage
+        }
+        .onChange(of: enhanceScanContrast) { _, _ in
+            model.currentProcessingOptions = processingOptions(highRes: false)
+        }
+        .onChange(of: trimScanMargins) { _, _ in
+            model.currentProcessingOptions = processingOptions(highRes: false)
         }
         .onChange(of: layoutMode) { _, _ in
             didInitialScroll = false
@@ -313,27 +383,82 @@ struct PDFiumReaderView: View {
             if currentPage != clamped {
                 currentPage = clamped
             }
+            model.trackedPageNumber = clamped
             onUserInteraction()
-            model.prefetchAround(page: clamped)
+            if !isMarkupMode {
+                onScrollOrPageTurnInteraction?()
+            }
+            model.prefetchAround(page: clamped, options: processingOptions(), includeSpread: landscapeSpreadEnabled && layoutMode == .singleSwipe)
         }
     }
 
+    private func registerSnapshotClosure() {
+        let viewModel = model
+        onRegisterSnapshotProvider?({
+            let (targetPage, opts, selectedText) = await MainActor.run {
+                (
+                    viewModel.trackedLiveText?.page ?? viewModel.trackedPageNumber,
+                    viewModel.currentProcessingOptions,
+                    viewModel.trackedLiveText?.text
+                )
+            }
+            let cgImg = await viewModel.renderPage(targetPage, options: opts)
+            let platformImg: PlatformImage? = cgImg.map { image in
+                #if canImport(UIKit)
+                return UIImage(cgImage: image)
+                #elseif canImport(AppKit)
+                return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+                #endif
+            }
+            return PDFPageSnapshot(
+                pageNumber: targetPage,
+                platformImage: platformImg,
+                embeddedOrSelectedText: selectedText
+            )
+        })
+    }
+
     @ViewBuilder
-    private func horizontalPagedReader(geo: GeometryProxy, scrollProxy: ScrollViewProxy) -> some View {
+    private func horizontalPagedReader(
+        geo: GeometryProxy,
+        scrollProxy: ScrollViewProxy,
+        useTwoPageSpread: Bool
+    ) -> some View {
         let topInset: CGFloat = isChromeVisible ? 64 : 18
         let bottomInset: CGFloat = isChromeVisible ? 92 : 18
+        let baseOptions = processingOptions(highRes: false)
+        let spreads: [[Int]] = useTwoPageSpread
+            ? ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: model.pageCount)
+            : (1...model.pageCount).map { [$0] }
 
         ZStack {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 0) {
-                    ForEach(1...model.pageCount, id: \.self) { pageNumber in
-                        PDFiumPageTileView(
-                            pageNumber: pageNumber,
-                            aspectRatio: model.aspectRatio(forPage: pageNumber),
+                    ForEach(spreads, id: \.first!) { spreadPages in
+                        let slotID = spreadPages[0]
+                        PDFiumSpreadSlotView(
+                            pages: spreadPages,
+                            baseOptions: baseOptions,
                             theme: theme,
                             zoomScale: $zoomScale,
                             allowsFreePanZoom: true,
+                            isMarkupMode: isMarkupMode,
+                            activeTool: activeMarkupTool,
+                            activeColor: activeMarkupColor,
+                            pencilOnlyDrawing: pencilOnlyDrawing,
+                            pageHighlights: pageHighlights,
+                            pageDrawings: pageDrawings,
                             model: model,
+                            onHighlightsChanged: onHighlightsChanged,
+                            onDrawingChanged: onDrawingChanged,
+                            onLiveTextSelectionChanged: { pageNum, text in
+                                if let pageNum, let text, !text.isEmpty {
+                                    model.trackedLiveText = (pageNum, text)
+                                } else {
+                                    model.trackedLiveText = nil
+                                }
+                                onLiveTextSelectionChanged(pageNum, text)
+                            },
                             onToggleChrome: onToggleChrome,
                             onUserInteraction: onUserInteraction
                         )
@@ -341,30 +466,36 @@ struct PDFiumReaderView: View {
                         .padding(.bottom, bottomInset)
                         .padding(.horizontal, 18)
                         .frame(width: max(1, geo.size.width), height: max(1, geo.size.height))
-                        .id(pageNumber)
+                        .id(slotID)
                     }
                 }
                 .scrollTargetLayout()
             }
             .scrollTargetBehavior(.paging)
+            .scrollDisabled(isMarkupMode)
             .scrollPosition(id: $scrolledPageID)
             .onAppear {
-                anchorInitialPageIfNeeded(scrollProxy: scrollProxy)
+                anchorInitialPageIfNeeded(scrollProxy: scrollProxy, useTwoPageSpread: useTwoPageSpread)
             }
             .animation(BookStrideMotion.snappy, value: isChromeVisible)
 
             #if os(macOS)
-            if model.pageCount > 1 {
+            if model.pageCount > 1 && !isMarkupMode {
                 HStack {
                     if currentPage > 1 {
                         macPageArrowButton(systemName: "chevron.left") {
-                            stepPage(by: -1, scrollProxy: scrollProxy)
+                            stepSpread(by: -1, useTwoPageSpread: useTwoPageSpread, scrollProxy: scrollProxy)
                         }
                     }
                     Spacer()
-                    if currentPage < model.pageCount {
+                    let lastPageInView = useTwoPageSpread
+                        ? (ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount) == 1
+                            ? 1
+                            : min(model.pageCount, ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount) + 1))
+                        : currentPage
+                    if lastPageInView < model.pageCount {
                         macPageArrowButton(systemName: "chevron.right") {
-                            stepPage(by: 1, scrollProxy: scrollProxy)
+                            stepSpread(by: 1, useTwoPageSpread: useTwoPageSpread, scrollProxy: scrollProxy)
                         }
                     }
                 }
@@ -384,19 +515,36 @@ struct PDFiumReaderView: View {
             #endif
         }()
         let zoomedWidth = min(max(geo.size.width - 20, baseWidth), baseWidth * zoomScale)
+        let baseOptions = processingOptions(highRes: false)
 
         ScrollView(.vertical) {
             LazyVStack(spacing: 16) {
                 ForEach(1...model.pageCount, id: \.self) { pageNumber in
-                    let ratio = model.aspectRatio(forPage: pageNumber)
+                    let ratio = model.effectiveAspectRatio(forPage: pageNumber, trimMargins: trimScanMargins)
                     let targetHeight = zoomedWidth / max(0.3, ratio)
-                    PDFiumPageTileView(
-                        pageNumber: pageNumber,
-                        aspectRatio: ratio,
+                    PDFiumSpreadSlotView(
+                        pages: [pageNumber],
+                        baseOptions: baseOptions,
                         theme: theme,
                         zoomScale: $zoomScale,
                         allowsFreePanZoom: false,
+                        isMarkupMode: isMarkupMode,
+                        activeTool: activeMarkupTool,
+                        activeColor: activeMarkupColor,
+                        pencilOnlyDrawing: pencilOnlyDrawing,
+                        pageHighlights: pageHighlights,
+                        pageDrawings: pageDrawings,
                         model: model,
+                        onHighlightsChanged: onHighlightsChanged,
+                        onDrawingChanged: onDrawingChanged,
+                        onLiveTextSelectionChanged: { pageNum, text in
+                            if let pageNum, let text, !text.isEmpty {
+                                model.trackedLiveText = (pageNum, text)
+                            } else {
+                                model.trackedLiveText = nil
+                            }
+                            onLiveTextSelectionChanged(pageNum, text)
+                        },
                         onToggleChrome: onToggleChrome,
                         onUserInteraction: onUserInteraction
                     )
@@ -410,9 +558,10 @@ struct PDFiumReaderView: View {
             .padding(.bottom, isChromeVisible ? 98 : 26)
             .animation(BookStrideMotion.snappy, value: isChromeVisible)
         }
+        .scrollDisabled(isMarkupMode)
         .scrollPosition(id: $scrolledPageID)
         .onAppear {
-            anchorInitialPageIfNeeded(scrollProxy: scrollProxy)
+            anchorInitialPageIfNeeded(scrollProxy: scrollProxy, useTwoPageSpread: false)
         }
     }
 
@@ -430,8 +579,17 @@ struct PDFiumReaderView: View {
         .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
     }
 
-    private func stepPage(by delta: Int, scrollProxy: ScrollViewProxy) {
-        let target = min(max(1, currentPage + delta), model.pageCount)
+    private func stepSpread(by delta: Int, useTwoPageSpread: Bool, scrollProxy: ScrollViewProxy) {
+        let target: Int
+        if useTwoPageSpread {
+            let spreads = ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: model.pageCount)
+            let rep = ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount)
+            let currentSpreadIdx = spreads.firstIndex(where: { $0.first == rep }) ?? 0
+            let nextSpreadIdx = min(max(0, currentSpreadIdx + delta), max(0, spreads.count - 1))
+            target = spreads[nextSpreadIdx][0]
+        } else {
+            target = min(max(1, currentPage + delta), model.pageCount)
+        }
         guard target != currentPage else { return }
         onUserInteraction()
         withAnimation(BookStrideMotion.snappy) {
@@ -439,17 +597,20 @@ struct PDFiumReaderView: View {
             scrolledPageID = target
         }
         currentPage = target
-        model.prefetchAround(page: target)
+        model.prefetchAround(page: target, options: processingOptions(), includeSpread: useTwoPageSpread)
     }
     #endif
 
-    private func anchorInitialPageIfNeeded(scrollProxy: ScrollViewProxy) {
+    private func anchorInitialPageIfNeeded(scrollProxy: ScrollViewProxy, useTwoPageSpread: Bool) {
         guard !didInitialScroll, model.pageCount > 0 else { return }
-        let target = min(max(1, currentPage), model.pageCount)
+        let clamped = min(max(1, currentPage), model.pageCount)
+        let targetID = useTwoPageSpread
+            ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: clamped, pageCount: model.pageCount)
+            : clamped
         DispatchQueue.main.async {
-            scrollProxy.scrollTo(target, anchor: layoutMode == .singleSwipe ? .center : .top)
-            scrolledPageID = target
-            model.prefetchAround(page: target)
+            scrollProxy.scrollTo(targetID, anchor: layoutMode == .singleSwipe ? .center : .top)
+            scrolledPageID = targetID
+            model.prefetchAround(page: targetID, options: processingOptions(), includeSpread: useTwoPageSpread)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 didInitialScroll = true
             }
@@ -463,6 +624,15 @@ private final class PDFiumViewModel: ObservableObject {
     @Published var loadErrorMessage: String?
     @Published var pageCount: Int = 0
     @Published var outline: [PDFOutlineNode] = []
+    @Published var trimmedAspectRatios: [Int: CGFloat] = [:]
+
+    var trackedPageNumber: Int = 1
+    var trackedLiveText: (page: Int, text: String)? = nil
+    var currentProcessingOptions = PDFScanProcessingOptions(
+        enhanceContrast: false,
+        trimMargins: false,
+        maxPixelDimension: PDFiumDocumentHandle.defaultMaxPixelDimension
+    )
 
     private var pageSizes: [CGSize] = []
     private let engine = PDFiumDocumentHandle()
@@ -470,6 +640,7 @@ private final class PDFiumViewModel: ObservableObject {
     func loadDocument(url: URL) async {
         isLoading = true
         loadErrorMessage = nil
+        trimmedAspectRatios = [:]
         do {
             let result = try await engine.open(url: url)
             self.pageCount = result.pageCount
@@ -490,134 +661,300 @@ private final class PDFiumViewModel: ObservableObject {
         return s.width / s.height
     }
 
-    func cachedImage(forPage pageNumber: Int) -> CGImage? {
-        engine.cachedImage(forPageOneBased: pageNumber)
+    func effectiveAspectRatio(forPage pageNumber: Int, trimMargins: Bool) -> CGFloat {
+        if trimMargins, let trimmed = trimmedAspectRatios[pageNumber] {
+            return trimmed
+        }
+        return aspectRatio(forPage: pageNumber)
     }
 
-    func renderPage(_ pageNumber: Int) async -> CGImage? {
-        await engine.renderPage(oneBasedPage: pageNumber)
+    func cachedImage(forPage pageNumber: Int, options: PDFScanProcessingOptions) -> CGImage? {
+        engine.cachedImage(forPageOneBased: pageNumber, options: options)
     }
 
-    func prefetchAround(page: Int) {
-        let candidates = [page + 1, page - 1].filter { $0 >= 1 && $0 <= pageCount }
-        for target in candidates where engine.cachedImage(forPageOneBased: target) == nil {
+    func renderPage(_ pageNumber: Int, options: PDFScanProcessingOptions) async -> CGImage? {
+        let image = await engine.renderPage(oneBasedPage: pageNumber, options: options)
+        if options.trimMargins, let image, image.height > 0 {
+            let ratio = CGFloat(image.width) / CGFloat(image.height)
+            if trimmedAspectRatios[pageNumber] == nil || abs((trimmedAspectRatios[pageNumber] ?? 0) - ratio) > 0.01 {
+                trimmedAspectRatios[pageNumber] = ratio
+            }
+        }
+        return image
+    }
+
+    func prefetchAround(page: Int, options: PDFScanProcessingOptions, includeSpread: Bool) {
+        let offsets = includeSpread ? [1, 2, 3, -1, -2] : [1, -1]
+        let candidates = offsets.map { page + $0 }.filter { $0 >= 1 && $0 <= pageCount }
+        for target in candidates where engine.cachedImage(forPageOneBased: target, options: options) == nil {
             Task(priority: .utility) { [weak self] in
                 guard let self else { return }
-                _ = await self.engine.renderPage(oneBasedPage: target)
+                _ = await self.renderPage(target, options: options)
             }
         }
     }
 }
 
-private struct PDFiumPageTileView: View {
-    let pageNumber: Int
-    let aspectRatio: CGFloat
+private struct PDFiumSpreadSlotView: View {
+    let pages: [Int]
+    let baseOptions: PDFScanProcessingOptions
     let theme: ReaderPaperTheme
     @Binding var zoomScale: CGFloat
     let allowsFreePanZoom: Bool
+    let isMarkupMode: Bool
+    let activeTool: ReaderMarkupTool
+    let activeColor: ReaderMarkupColor
+    let pencilOnlyDrawing: Bool
+    let pageHighlights: [Int: [PDFPageHighlightRect]]
+    let pageDrawings: [Int: Data]
     @ObservedObject var model: PDFiumViewModel
+    let onHighlightsChanged: (_ pageNumber: Int, _ highlights: [PDFPageHighlightRect]) -> Void
+    let onDrawingChanged: (_ pageNumber: Int, _ drawingData: Data?) -> Void
+    let onLiveTextSelectionChanged: (_ pageNumber: Int?, _ selectedText: String?) -> Void
     let onToggleChrome: () -> Void
     let onUserInteraction: () -> Void
 
-    @State private var renderedImage: CGImage?
+    @State private var baseImages: [Int: CGImage] = [:]
+    @State private var highResImages: [Int: CGImage] = [:]
+    @State private var themedUIKitImages: [CGImage] = []
     @State private var didAttemptRender: Bool = false
+    @State private var localZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var accumulatedPan: CGSize = .zero
+    @State private var macDraftBox: (page: Int, rect: CGRect)? = nil
     @GestureState private var activeMagnification: CGFloat = 1.0
 
+    private var slotKey: String {
+        pages.map(String.init).joined(separator: "_")
+    }
+
+    private var orderedDisplayImages: [CGImage] {
+        pages.compactMap { page in
+            highResImages[page] ?? baseImages[page] ?? model.cachedImage(forPage: page, options: baseOptions)
+        }
+    }
+
+    private var needsHighResUpgrade: Bool {
+        max(zoomScale, localZoomScale) >= 1.45
+    }
+
     var body: some View {
+        let readyImages = orderedDisplayImages
+        ZStack {
+            if readyImages.count == pages.count {
+                #if canImport(UIKit)
+                let uiKitImages = themedUIKitImages.count == readyImages.count ? themedUIKitImages : readyImages
+                let payloads: [PDFPageRenderPayload] = pages.enumerated().map { idx, pageNum in
+                    PDFPageRenderPayload(
+                        pageNumber: pageNum,
+                        displayImage: uiKitImages[idx],
+                        rawImage: readyImages[idx],
+                        renderSignature: baseOptions.cacheSuffix,
+                        highlights: pageHighlights[pageNum] ?? [],
+                        drawingData: pageDrawings[pageNum]
+                    )
+                }
+                ZoomablePDFPageContainer(
+                    pageKey: slotKey,
+                    payloads: payloads,
+                    theme: theme,
+                    requestedZoomScale: zoomScale,
+                    isMarkupMode: isMarkupMode,
+                    activeTool: activeTool,
+                    activeColor: activeColor,
+                    pencilOnlyDrawing: pencilOnlyDrawing,
+                    onZoomChanged: { newZoom in
+                        localZoomScale = newZoom
+                        if abs(zoomScale - newZoom) > 0.04 {
+                            zoomScale = newZoom
+                        }
+                    },
+                    onHighlightsChanged: onHighlightsChanged,
+                    onDrawingChanged: onDrawingChanged,
+                    onLiveTextSelectionChanged: onLiveTextSelectionChanged,
+                    onToggleChrome: onToggleChrome,
+                    onUserInteraction: onUserInteraction
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                #elseif canImport(AppKit)
+                macSpreadTileContent(images: readyImages)
+                #endif
+            } else {
+                loadingOrErrorPlaceholder
+            }
+        }
+        .task(id: "\(slotKey)_\(baseOptions.cacheSuffix)") {
+            await loadBaseImages()
+        }
+        .task(id: "\(slotKey)_\(baseOptions.cacheSuffix)_\(needsHighResUpgrade)") {
+            if needsHighResUpgrade {
+                await loadHighResImages()
+            }
+        }
+        #if canImport(UIKit)
+        .task(id: "\(slotKey)_\(baseOptions.cacheSuffix)_\(theme.rawValue)_\(highResImages.count)_\(baseImages.count)") {
+            await refreshThemedUIKitImages()
+        }
+        #endif
+    }
+
+    #if canImport(AppKit)
+    @ViewBuilder
+    private func macSpreadTileContent(images: [CGImage]) -> some View {
         let effectiveScale = allowsFreePanZoom ? min(3.0, max(1.0, zoomScale * activeMagnification)) : 1.0
 
-        ZStack {
-            if let cgImage = renderedImage ?? model.cachedImage(forPage: pageNumber) {
-                renderedPlatformImage(cgImage)
+        HStack(spacing: 8) {
+            ForEach(Array(images.enumerated()), id: \.offset) { idx, cgImage in
+                let pageNum = pages[min(idx, pages.count - 1)]
+                let aspect = CGFloat(cgImage.width) / CGFloat(max(1, cgImage.height))
+                Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
                     .resizable()
-                    .aspectRatio(aspectRatio, contentMode: .fit)
+                    .aspectRatio(aspect, contentMode: .fit)
                     .modifier(PDFiumPageThemeModifier(theme: theme))
+                    .overlay {
+                        GeometryReader { pageGeo in
+                            ZStack(alignment: .topLeading) {
+                                ForEach(pageHighlights[pageNum] ?? []) { rect in
+                                    let c = ReaderMarkupColor.fromHex(rect.colorHex).rgbComponents
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(Color(red: c.r, green: c.g, blue: c.b).opacity(0.36))
+                                        .frame(
+                                            width: rect.width * pageGeo.size.width,
+                                            height: rect.height * pageGeo.size.height
+                                        )
+                                        .offset(
+                                            x: rect.x * pageGeo.size.width,
+                                            y: rect.y * pageGeo.size.height
+                                        )
+                                }
+
+                                if let draft = macDraftBox, draft.page == pageNum {
+                                    let c = activeColor.rgbComponents
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(Color(red: c.r, green: c.g, blue: c.b).opacity(0.36))
+                                        .frame(width: draft.rect.width, height: draft.rect.height)
+                                        .offset(x: draft.rect.minX, y: draft.rect.minY)
+                                }
+
+                                if isMarkupMode && (activeTool == .highlighter || activeTool == .highlightBand || activeTool == .pen) {
+                                    Color.clear
+                                        .contentShape(Rectangle())
+                                        .gesture(
+                                            DragGesture(minimumDistance: 4)
+                                                .onChanged { value in
+                                                    let x1 = max(0, min(pageGeo.size.width, value.startLocation.x))
+                                                    let x2 = max(0, min(pageGeo.size.width, value.location.x))
+                                                    let y1 = max(0, min(pageGeo.size.height, value.startLocation.y))
+                                                    let y2 = max(0, min(pageGeo.size.height, value.location.y))
+                                                    let r = CGRect(
+                                                        x: min(x1, x2),
+                                                        y: min(y1, y2),
+                                                        width: max(8, abs(x2 - x1)),
+                                                        height: max(8, abs(y2 - y1))
+                                                    )
+                                                    macDraftBox = (pageNum, r)
+                                                    onUserInteraction()
+                                                }
+                                                .onEnded { value in
+                                                    defer { macDraftBox = nil }
+                                                    guard pageGeo.size.width > 1, pageGeo.size.height > 1 else { return }
+                                                    let x1 = max(0, min(pageGeo.size.width, value.startLocation.x))
+                                                    let x2 = max(0, min(pageGeo.size.width, value.location.x))
+                                                    let y1 = max(0, min(pageGeo.size.height, value.startLocation.y))
+                                                    let y2 = max(0, min(pageGeo.size.height, value.location.y))
+                                                    let w = abs(x2 - x1)
+                                                    let h = abs(y2 - y1)
+                                                    guard w >= 10, h >= 8 else { return }
+                                                    let newRect = PDFPageHighlightRect(
+                                                        x: Double(min(x1, x2) / pageGeo.size.width),
+                                                        y: Double(min(y1, y2) / pageGeo.size.height),
+                                                        width: Double(w / pageGeo.size.width),
+                                                        height: Double(h / pageGeo.size.height),
+                                                        colorHex: activeColor.rawValue
+                                                    )
+                                                    var updated = pageHighlights[pageNum] ?? []
+                                                    updated.append(newRect)
+                                                    onHighlightsChanged(pageNum, updated)
+                                                    onUserInteraction()
+                                                }
+                                        )
+                                } else if isMarkupMode && activeTool == .eraser {
+                                    Color.clear
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { location in
+                                            guard pageGeo.size.width > 1, pageGeo.size.height > 1 else { return }
+                                            let normPt = CGPoint(
+                                                x: location.x / pageGeo.size.width,
+                                                y: location.y / pageGeo.size.height
+                                            )
+                                            var updated = pageHighlights[pageNum] ?? []
+                                            let before = updated.count
+                                            updated.removeAll { $0.normalizedCGRect.contains(normPt) }
+                                            if updated.count != before {
+                                                onHighlightsChanged(pageNum, updated)
+                                            }
+                                            onUserInteraction()
+                                        }
+                                }
+                            }
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(Color.black.opacity(theme.isDark ? 0.28 : 0.08), lineWidth: 1)
                     )
                     .shadow(color: Color.black.opacity(theme.isDark ? 0.36 : 0.12), radius: 7, y: 3)
-                    .scaleEffect(effectiveScale)
-                    .offset(x: panOffset.width, y: panOffset.height)
-                    .simultaneousGesture(
-                        MagnifyGesture()
-                            .updating($activeMagnification) { value, state, _ in
-                                state = value.magnification
-                            }
-                            .onEnded { value in
-                                let updated = min(3.0, max(1.0, zoomScale * value.magnification))
-                                zoomScale = updated < 1.06 ? 1.0 : updated
-                                if zoomScale <= 1.02 {
-                                    panOffset = .zero
-                                    accumulatedPan = .zero
-                                }
-                                onUserInteraction()
-                            }
-                    )
-                    .gesture(
-                        allowsFreePanZoom && zoomScale > 1.02
-                        ? DragGesture()
-                            .onChanged { value in
-                                panOffset = CGSize(
-                                    width: accumulatedPan.width + value.translation.width,
-                                    height: accumulatedPan.height + value.translation.height
-                                )
-                            }
-                            .onEnded { _ in
-                                accumulatedPan = panOffset
-                                onUserInteraction()
-                            }
-                        : nil
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(BookStrideMotion.snappy) {
-                            if zoomScale > 1.1 {
-                                zoomScale = 1.0
-                                panOffset = .zero
-                                accumulatedPan = .zero
-                            } else {
-                                zoomScale = 1.75
-                            }
-                        }
-                        onUserInteraction()
-                    }
-                    .onTapGesture {
-                        onUserInteraction()
-                        onToggleChrome()
-                    }
-            } else {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(theme.isDark ? Color(white: 0.15) : Color.white)
-                    .aspectRatio(aspectRatio, contentMode: .fit)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(Color.black.opacity(theme.isDark ? 0.25 : 0.07), lineWidth: 1)
-                    )
-                    .overlay {
-                        VStack(spacing: 8) {
-                            if didAttemptRender {
-                                Image(systemName: "doc.text.image")
-                                    .font(.title2)
-                                    .foregroundColor(BookStrideTheme.mutedSlate)
-                                Text("Could not render Page \(pageNumber)")
-                                    .font(.caption)
-                                    .foregroundColor(BookStrideTheme.mutedSlate)
-                            } else {
-                                ProgressView()
-                                Text("Page \(pageNumber)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(BookStrideTheme.mutedSlate)
-                            }
-                        }
-                    }
-                    .onTapGesture {
-                        onUserInteraction()
-                        onToggleChrome()
-                    }
+                    .accessibilityLabel("Page \(pageNum)")
             }
+        }
+        .scaleEffect(effectiveScale)
+        .offset(x: panOffset.width, y: panOffset.height)
+        .simultaneousGesture(
+            MagnifyGesture()
+                .updating($activeMagnification) { value, state, _ in
+                    state = value.magnification
+                }
+                .onEnded { value in
+                    let updated = min(3.0, max(1.0, zoomScale * value.magnification))
+                    zoomScale = updated < 1.06 ? 1.0 : updated
+                    if zoomScale <= 1.02 {
+                        panOffset = .zero
+                        accumulatedPan = .zero
+                    }
+                    onUserInteraction()
+                }
+        )
+        .gesture(
+            allowsFreePanZoom && zoomScale > 1.02
+            ? DragGesture()
+                .onChanged { value in
+                    panOffset = CGSize(
+                        width: accumulatedPan.width + value.translation.width,
+                        height: accumulatedPan.height + value.translation.height
+                    )
+                }
+                .onEnded { _ in
+                    accumulatedPan = panOffset
+                    onUserInteraction()
+                }
+            : nil
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(BookStrideMotion.snappy) {
+                if zoomScale > 1.1 {
+                    zoomScale = 1.0
+                    panOffset = .zero
+                    accumulatedPan = .zero
+                } else {
+                    zoomScale = 1.75
+                }
+            }
+            onUserInteraction()
+        }
+        .onTapGesture {
+            onUserInteraction()
+            onToggleChrome()
         }
         .onChange(of: zoomScale) { _, newZoom in
             if newZoom <= 1.02 {
@@ -625,25 +962,89 @@ private struct PDFiumPageTileView: View {
                 accumulatedPan = .zero
             }
         }
-        .task(id: pageNumber) {
-            if renderedImage == nil {
-                if let cached = model.cachedImage(forPage: pageNumber) {
-                    renderedImage = cached
-                } else {
-                    renderedImage = await model.renderPage(pageNumber)
+    }
+    #endif
+
+    private var loadingOrErrorPlaceholder: some View {
+        let ratio = model.effectiveAspectRatio(forPage: pages[0], trimMargins: baseOptions.trimMargins)
+        return RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(theme.isDark ? Color(white: 0.15) : Color.white)
+            .aspectRatio(pages.count == 2 ? ratio * 2.0 : ratio, contentMode: .fit)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.black.opacity(theme.isDark ? 0.25 : 0.07), lineWidth: 1)
+            )
+            .overlay {
+                VStack(spacing: 8) {
+                    if didAttemptRender {
+                        Image(systemName: "doc.text.image")
+                            .font(.title2)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                        Text(pages.count == 2 ? "Could not render Pages \(pages[0])–\(pages[1])" : "Could not render Page \(pages[0])")
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    } else {
+                        ProgressView()
+                        Text(pages.count == 2 ? "Pages \(pages[0])–\(pages[1])" : "Page \(pages[0])")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
                 }
-                didAttemptRender = true
             }
-        }
+            .onTapGesture {
+                onUserInteraction()
+                onToggleChrome()
+            }
     }
 
-    private func renderedPlatformImage(_ cgImage: CGImage) -> Image {
-        #if canImport(UIKit)
-        return Image(uiImage: UIImage(cgImage: cgImage))
-        #elseif canImport(AppKit)
-        return Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
-        #endif
+    private func loadBaseImages() async {
+        didAttemptRender = false
+        var updated: [Int: CGImage] = [:]
+        for page in pages {
+            if let cached = model.cachedImage(forPage: page, options: baseOptions) {
+                updated[page] = cached
+            } else if let rendered = await model.renderPage(page, options: baseOptions) {
+                updated[page] = rendered
+            }
+        }
+        baseImages = updated
+        highResImages = [:]
+        didAttemptRender = true
     }
+
+    private func loadHighResImages() async {
+        let hiOptions = PDFScanProcessingOptions(
+            enhanceContrast: baseOptions.enhanceContrast,
+            trimMargins: baseOptions.trimMargins,
+            maxPixelDimension: PDFiumDocumentHandle.highResMaxPixelDimension
+        )
+        var upgraded: [Int: CGImage] = highResImages
+        for page in pages {
+            if upgraded[page] != nil { continue }
+            if let cached = model.cachedImage(forPage: page, options: hiOptions) {
+                upgraded[page] = cached
+            } else if let rendered = await model.renderPage(page, options: hiOptions) {
+                upgraded[page] = rendered
+            }
+        }
+        highResImages = upgraded
+    }
+
+    #if canImport(UIKit)
+    private func refreshThemedUIKitImages() async {
+        let sources = orderedDisplayImages
+        guard sources.count == pages.count else { return }
+        if theme == .ivory {
+            themedUIKitImages = sources
+            return
+        }
+        let selectedTheme = theme
+        let styled = await Task.detached(priority: .userInitiated) {
+            sources.map { PDFScanImageProcessor.themedCGImage($0, theme: selectedTheme) }
+        }.value
+        themedUIKitImages = styled
+    }
+    #endif
 }
 
 private struct PDFiumPageThemeModifier: ViewModifier {

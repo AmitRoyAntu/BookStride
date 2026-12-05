@@ -267,6 +267,49 @@ public struct JournalEntryDTO: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct BookPageAnnotationDTO: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var bookId: UUID
+    public var pageNumber: Int
+    public var bookmarkNote: String?
+    public var highlightsData: Data?
+    public var drawingData: Data?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        bookId: UUID,
+        pageNumber: Int,
+        bookmarkNote: String? = nil,
+        highlightsData: Data? = nil,
+        drawingData: Data? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.bookId = bookId
+        self.pageNumber = max(1, pageNumber)
+        self.bookmarkNote = bookmarkNote
+        self.highlightsData = highlightsData
+        self.drawingData = drawingData
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.bookId = try container.decode(UUID.self, forKey: .bookId)
+        self.pageNumber = max(1, try container.decodeIfPresent(Int.self, forKey: .pageNumber) ?? 1)
+        self.bookmarkNote = try container.decodeIfPresent(String.self, forKey: .bookmarkNote)
+        self.highlightsData = try container.decodeIfPresent(Data.self, forKey: .highlightsData)
+        self.drawingData = try container.decodeIfPresent(Data.self, forKey: .drawingData)
+        self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
 public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var appVersion: String
@@ -277,6 +320,7 @@ public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
     public var sessions: [ReadingSessionDTO]
     public var goals: ReadingGoalDTO?
     public var journalEntries: [JournalEntryDTO]
+    public var pageAnnotations: [BookPageAnnotationDTO]
     
     public init(
         schemaVersion: Int = 1,
@@ -287,7 +331,8 @@ public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
         books: [BookDTO] = [],
         sessions: [ReadingSessionDTO] = [],
         goals: ReadingGoalDTO? = nil,
-        journalEntries: [JournalEntryDTO] = []
+        journalEntries: [JournalEntryDTO] = [],
+        pageAnnotations: [BookPageAnnotationDTO] = []
     ) {
         self.schemaVersion = schemaVersion
         self.appVersion = appVersion
@@ -298,6 +343,7 @@ public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
         self.sessions = sessions
         self.goals = goals
         self.journalEntries = journalEntries
+        self.pageAnnotations = pageAnnotations
     }
     
     public init(from decoder: Decoder) throws {
@@ -311,6 +357,7 @@ public struct BookStrideBackupPackage: Codable, Equatable, Sendable {
         self.sessions = try container.decodeIfPresent([ReadingSessionDTO].self, forKey: .sessions) ?? []
         self.goals = try container.decodeIfPresent(ReadingGoalDTO.self, forKey: .goals)
         self.journalEntries = try container.decodeIfPresent([JournalEntryDTO].self, forKey: .journalEntries) ?? []
+        self.pageAnnotations = try container.decodeIfPresent([BookPageAnnotationDTO].self, forKey: .pageAnnotations) ?? []
     }
 }
 

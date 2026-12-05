@@ -24,7 +24,8 @@ struct BookStrideApp: App {
                 Book.self,
                 ReadingSession.self,
                 ReadingGoal.self,
-                JournalEntry.self
+                JournalEntry.self,
+                BookPageAnnotation.self
             ])
             let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
             container = try ModelContainer(for: schema, configurations: [config])
