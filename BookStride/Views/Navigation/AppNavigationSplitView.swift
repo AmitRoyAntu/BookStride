@@ -165,9 +165,15 @@ public struct AppNavigationSplitView: View {
     private var sidebarHeader: some View {
         if isSidebarCollapsed {
             VStack(spacing: 12) {
-                Image(systemName: "book.pages")
-                    .font(.title2)
-                    .foregroundColor(BookStrideTheme.forestGreen)
+                Image("BookStrideLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(BookStrideTheme.borderLight.opacity(0.8), lineWidth: 0.75)
+                    )
                     .help("BookStride")
                 
                 collapseToggleButton
@@ -176,9 +182,15 @@ public struct AppNavigationSplitView: View {
             .padding(.bottom, 14)
         } else {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "book.pages")
-                    .font(.title2)
-                    .foregroundColor(BookStrideTheme.forestGreen)
+                Image("BookStrideLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(BookStrideTheme.borderLight.opacity(0.8), lineWidth: 0.75)
+                    )
                 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("BookStride")
