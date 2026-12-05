@@ -16,6 +16,7 @@ public enum BookReaderAndBookmarkTests {
         testAutoHidePolicyRules()
         testAnchorSlotPreservationAcrossModes()
         testJumpUndoThresholdPolicy()
+        testBookStudyMarkdownExport()
         print("✅ BookReaderAndBookmarkTests passed successfully.\n")
     }
 
@@ -456,6 +457,29 @@ public enum BookReaderAndBookmarkTests {
         assert(ReaderJumpUndoPolicy.shouldOfferUndo(from: 42, to: 1), "Accidental jump to page 1 should offer undo")
         assert(ReaderJumpUndoPolicy.shouldOfferUndo(from: 10, to: 14), "Exactly 4-page jump should offer undo")
         assert(!ReaderJumpUndoPolicy.shouldOfferUndo(from: 0, to: 20), "Invalid 0 page should not offer undo")
+    }
+
+    private static func testBookStudyMarkdownExport() {
+        let entry = JournalEntryDTO(
+            bookId: UUID(),
+            content: "ভয় পেলে মানুষ গল্প শোনে।",
+            entryType: JournalEntryType.quote.rawValue,
+            pageNumber: 17,
+            isFavorite: true
+        )
+        let md = DataExportService.exportBookStudyMarkdown(
+            bookTitle: "Chole Jay Bosonter Din",
+            bookAuthor: "Humayun Ahmed",
+            entries: [entry],
+            pageNotes: [17: "Opening earthquake scene"],
+            highlightedPages: [17, 24],
+            bookmarkedPages: [17]
+        )
+        assert(md.contains("# Chole Jay Bosonter Din — Humayun Ahmed"))
+        assert(md.contains("### Page 17 *(Bookmarked · Highlighted / Markup · Margin Note)*"))
+        assert(md.contains("Opening earthquake scene"))
+        assert(md.contains("### Page 24 *(Highlighted / Markup)*"))
+        assert(md.contains("> ভয় পেলে মানুষ গল্প শোনে।"))
     }
 
     private static func buildStoredZipArchive(entries: [(name: String, content: Data)]) -> Data {

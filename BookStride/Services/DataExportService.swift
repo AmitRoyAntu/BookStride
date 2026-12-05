@@ -459,6 +459,74 @@ public enum DataExportService {
         return lines.joined(separator: "\n")
     }
     
+    /// Formats a single book's captured quotes, margin notes, bookmarks, and highlight pages into clean Markdown.
+    public static func exportBookStudyMarkdown(
+        bookTitle: String,
+        bookAuthor: String,
+        entries: [JournalEntryDTO],
+        pageNotes: [Int: String],
+        highlightedPages: Set<Int>,
+        bookmarkedPages: [Int]
+    ) -> String {
+        let subtitle = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines: [String] = [
+            "# \(bookTitle)" + (subtitle.isEmpty ? "" : " — \(subtitle)"),
+            ""
+        ]
+
+        let sortedPages = Array(Set(bookmarkedPages).union(pageNotes.keys).union(highlightedPages)).sorted()
+        if !sortedPages.isEmpty {
+            lines.append("## Page Bookmarks, Highlights & Margin Notes")
+            lines.append("")
+            let bookmarkSet = Set(bookmarkedPages)
+            for page in sortedPages {
+                var tags: [String] = []
+                if bookmarkSet.contains(page) { tags.append("Bookmarked") }
+                if highlightedPages.contains(page) { tags.append("Highlighted / Markup") }
+                if pageNotes[page] != nil { tags.append("Margin Note") }
+                let tagText = tags.isEmpty ? "" : " *(\(tags.joined(separator: " · ")))*"
+                lines.append("### Page \(page)\(tagText)")
+                if let note = pageNotes[page] {
+                    lines.append(note)
+                }
+                lines.append("")
+            }
+        }
+
+        let sortedEntries = entries.sorted {
+            ($0.pageNumber ?? Int.max, $0.createdAt) < ($1.pageNumber ?? Int.max, $1.createdAt)
+        }
+        if !sortedEntries.isEmpty {
+            lines.append("## Quotes & Journal Reflections")
+            lines.append("")
+            for entry in sortedEntries {
+                var badge = entry.entryType
+                if entry.isFavorite { badge += " ★" }
+                if let page = entry.pageNumber, page > 0 { badge += " · p. \(page)" }
+                lines.append("*\(badge) · \(Formatters.formatDate(entry.createdAt, style: .mediumDate))*")
+                lines.append("")
+                if entry.entryType == JournalEntryType.quote.rawValue {
+                    let quoted = entry.content
+                        .components(separatedBy: .newlines)
+                        .map { "> \($0)" }
+                        .joined(separator: "\n")
+                    lines.append(quoted)
+                } else {
+                    lines.append(entry.content)
+                }
+                lines.append("")
+                lines.append("---")
+                lines.append("")
+            }
+        }
+
+        if sortedPages.isEmpty && sortedEntries.isEmpty {
+            lines.append("*No quotes, highlights, bookmarks, or margin notes saved for this book yet.*")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
     /// Writes Markdown journal export to a temporary `.md` file URL for ShareLink or file export.
     public static func writeMarkdownExportFile(content: String, filenameBase: String = "BookStride_Journal") throws -> URL {
         let safeBase = filenameBase

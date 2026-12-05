@@ -108,8 +108,17 @@ public struct BookReaderContainerView: View {
     @State private var showingMarginNotePopover: Bool = false
     @State private var isScanStudioExpanded: Bool = false
     @State private var isFocusControlsExpanded: Bool = false
+    @State private var isMarkupSectionExpanded: Bool = true
+    @State private var isMarkupToolsSubSectionExpanded: Bool = false
+    @State private var isNotesSectionExpanded: Bool = true
+    @State private var isMarkdownSubSectionExpanded: Bool = false
+    @State private var isNavigateSectionExpanded: Bool = false
     @State private var jumpUndoOriginPage: Int? = nil
     @State private var jumpUndoDismissTask: Task<Void, Never>? = nil
+    @State private var markdownExportURL: URL? = nil
+    @State private var showingMarkdownShareSheet: Bool = false
+    @State private var readerNoticeToast: String? = nil
+    @State private var readerNoticeDismissTask: Task<Void, Never>? = nil
     @State private var marginNoteDraft: String = ""
     @State private var goToPageInput: String = ""
     @State private var pdfZoomScale: CGFloat = 1.0
@@ -123,6 +132,7 @@ public struct BookReaderContainerView: View {
     // Non-destructive Markup & Annotations
     @State private var pageAnnotationsByPage: [Int: BookPageAnnotation] = [:]
     @State private var isMarkupMode: Bool = false
+    @State private var sessionActivatedPDFiumForMarkup: Bool = false
     @State private var activeMarkupTool: ReaderMarkupTool = .highlighter
     @State private var activeMarkupColor: ReaderMarkupColor = .sunbeam
 
@@ -158,10 +168,17 @@ public struct BookReaderContainerView: View {
         PDFRendererPreference(rawValue: pdfRendererRaw) ?? .automatic
     }
 
+    private var hasVisualPDFAnnotations: Bool {
+        pageAnnotationsByPage.values.contains { $0.hasVisibleMarkup }
+    }
+
     private var shouldUsePDFium: Bool {
+        if sessionActivatedPDFiumForMarkup || isMarkupMode {
+            return true
+        }
         switch pdfRendererPreference {
         case .automatic:
-            return detectedJPEG2000
+            return detectedJPEG2000 || hasVisualPDFAnnotations
         case .applePDFKit:
             return false
         case .pdfium:
@@ -260,9 +277,11 @@ public struct BookReaderContainerView: View {
                         bottomScrubberBar
                     }
                 }
+                .zIndex(20)
                 .transition(.opacity)
             } else if openedHandle != nil && showZenCornerPill {
                 collapsedHUDPill
+                    .zIndex(20)
                     .transition(.opacity)
             }
 
@@ -280,6 +299,22 @@ public struct BookReaderContainerView: View {
                     Spacer()
                     liveTextSaveQuoteBanner(page: liveSelection.page, text: liveSelection.text)
                         .padding(.bottom, isChromeVisible ? (jumpUndoOriginPage != nil ? 150 : 104) : (jumpUndoOriginPage != nil ? 74 : 28))
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if let noticeText = readerNoticeToast {
+                VStack {
+                    Spacer()
+                    Text(noticeText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(Capsule())
+                        .shadow(color: Color.black.opacity(0.20), radius: 8, y: 3)
+                        .padding(.bottom, isChromeVisible ? 104 : 32)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -354,6 +389,7 @@ public struct BookReaderContainerView: View {
         .onDisappear {
             chromeAutoHideTask?.cancel()
             jumpUndoDismissTask?.cancel()
+            readerNoticeDismissTask?.cancel()
             updateIdleTimer(disabled: false)
             if !sessionClosedAlready {
                 persistAndFinalizeSessionIfNeeded()
@@ -388,6 +424,13 @@ public struct BookReaderContainerView: View {
                 initialPageNumber: payload.pageNumber
             )
         }
+        #if canImport(UIKit)
+        .sheet(isPresented: $showingMarkdownShareSheet) {
+            if let url = markdownExportURL {
+                ActivityViewSheet(activityItems: [url])
+            }
+        }
+        #endif
         .sheet(isPresented: $showingOutlineSheet) {
             ReaderNavigationDrawerView(
                 book: book,
@@ -625,22 +668,27 @@ public struct BookReaderContainerView: View {
                     Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(isMarked ? BookStrideTheme.streakAmber : primaryTextColor)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 36, height: 36)
+                        .background(Color.primary.opacity(0.001))
                         .contentShape(Circle())
                 }
                 .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .popover(isPresented: $showingMarginNotePopover, arrowEdge: .top) {
+                    marginNotePopoverView
+                }
                 .help(isMarked ? "Remove Bookmark" : "Bookmark Page \(currentPageNumber)")
                 .accessibilityLabel("Toggle Page Bookmark")
 
                 Button {
                     registerUserActivity()
+                    showingDisplayPopover = false
                     showingStudioPopover.toggle()
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "ellipsis.circle")
                             .font(.subheadline.weight(.semibold))
                             .foregroundColor(hasAnnotationHighlight ? BookStrideTheme.forestGreen : primaryTextColor)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                         if hasAnnotationHighlight {
                             Circle()
                                 .fill(hasNoteOnPage ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
@@ -648,26 +696,26 @@ public struct BookReaderContainerView: View {
                                 .offset(x: -5, y: 6)
                         }
                     }
+                    .background(Color.primary.opacity(0.001))
                     .contentShape(Circle())
                 }
                 .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
                 .popover(isPresented: $showingStudioPopover, arrowEdge: .top) {
                     studioHubPopover
                 }
-                .popover(isPresented: $showingMarginNotePopover, arrowEdge: .top) {
-                    marginNotePopoverView
-                }
                 .help("Annotate, Capture Quote & Navigate")
                 .accessibilityLabel("Reader Studio Menu")
 
                 Button {
                     registerUserActivity()
+                    showingStudioPopover = false
                     showingDisplayPopover.toggle()
                 } label: {
                     Image(systemName: "textformat.size")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(primaryTextColor)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 36, height: 36)
+                        .background(Color.primary.opacity(0.001))
                         .contentShape(Circle())
                 }
                 .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
@@ -734,93 +782,328 @@ public struct BookReaderContainerView: View {
         let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
         let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
         let notePreview = pageAnnotationsByPage[currentPageNumber]?.trimmedNote
+        let availableTools: [ReaderMarkupTool] = {
+            #if canImport(UIKit)
+            return [.highlighter, .pen, .highlightBand, .eraser]
+            #else
+            return [.highlightBand, .eraser]
+            #endif
+        }()
 
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Capture & Annotate")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(secondaryTextColor)
-
-                if activeFormat == .pdf && pageSnapshotProvider != nil {
-                    studioMenuRow(
-                        icon: "quote.opening",
-                        tint: liveTextSelection != nil ? BookStrideTheme.forestGreen : primaryTextColor,
-                        title: liveTextSelection != nil ? "Save Selected Quote" : "Capture Quote from Page",
-                        subtitle: liveTextSelection != nil ? "Live Text selection ready" : "Scan & send to Quote Cards",
-                        isLoading: isCapturingQuoteSnapshot
-                    ) {
-                        showingStudioPopover = false
-                        captureCurrentPageQuote()
-                    }
-                    .disabled(isCapturingQuoteSnapshot)
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Reader Studio")
+                        .font(.headline)
+                        .foregroundColor(primaryTextColor)
+                    Spacer()
+                    Text("Page \(currentPageNumber)")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(BookStrideTheme.forestGreen.opacity(0.12))
+                        .clipShape(Capsule())
                 }
 
-                if activeFormat == .pdf && shouldUsePDFium {
-                    studioMenuRow(
-                        icon: hasMarkupOnPage ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle",
-                        tint: hasMarkupOnPage ? BookStrideTheme.forestGreen : primaryTextColor,
-                        title: "Highlight & Pencil Markup",
-                        subtitle: hasMarkupOnPage ? "Page \(currentPageNumber) has saved markup" : "Freehand pen, highlighter & bands"
-                    ) {
-                        showingStudioPopover = false
-                        withAnimation(BookStrideMotion.snappy) {
-                            isMarkupMode = true
-                            isChromeVisible = false
+                if activeFormat == .pdf {
+                    DisclosureGroup(isExpanded: $isMarkupSectionExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            studioMenuRow(
+                                icon: hasMarkupOnPage ? "pencil.tip.crop.circle.fill" : "highlighter",
+                                tint: hasMarkupOnPage ? BookStrideTheme.forestGreen : primaryTextColor,
+                                title: "Open Highlight & Markup",
+                                subtitle: hasMarkupOnPage ? "Page \(currentPageNumber) has saved markup" : "Highlighter, pen, boxes & eraser"
+                            ) {
+                                enterPDFMarkupMode()
+                            }
+
+                            DisclosureGroup(isExpanded: $isMarkupToolsSubSectionExpanded) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        ForEach(availableTools) { tool in
+                                            Button {
+                                                registerUserActivity()
+                                                activeMarkupTool = tool
+                                                enterPDFMarkupMode()
+                                            } label: {
+                                                VStack(spacing: 3) {
+                                                    Image(systemName: tool.iconName)
+                                                        .font(.caption.weight(.semibold))
+                                                    Text(tool.displayName.components(separatedBy: " ").first ?? tool.displayName)
+                                                        .font(.system(size: 10, weight: .medium))
+                                                        .lineLimit(1)
+                                                }
+                                                .foregroundColor(activeMarkupTool == tool ? .white : primaryTextColor)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    activeMarkupTool == tool
+                                                    ? BookStrideTheme.forestGreen
+                                                    : Color.primary.opacity(0.06)
+                                                )
+                                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text("Ink")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(secondaryTextColor)
+                                        Spacer()
+                                        ForEach(ReaderMarkupColor.allCases) { color in
+                                            let c = color.rgbComponents
+                                            Button {
+                                                registerUserActivity()
+                                                activeMarkupColor = color
+                                                if activeMarkupTool == .eraser {
+                                                    activeMarkupTool = .highlighter
+                                                }
+                                            } label: {
+                                                Circle()
+                                                    .fill(Color(red: c.r, green: c.g, blue: c.b))
+                                                    .frame(width: 20, height: 20)
+                                                    .overlay(
+                                                        Circle()
+                                                            .stroke(primaryTextColor, lineWidth: activeMarkupColor == color ? 2 : 0)
+                                                            .padding(-2)
+                                                    )
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help(color.displayName)
+                                        }
+                                    }
+
+                                    if hasMarkupOnPage {
+                                        Button(role: .destructive) {
+                                            registerUserActivity()
+                                            saveHighlights([], forPage: currentPageNumber)
+                                            saveDrawing(nil, forPage: currentPageNumber)
+                                        } label: {
+                                            Label("Clear Markup on Page \(currentPageNumber)", systemImage: "trash")
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(.red.opacity(0.85))
+                                    }
+                                }
+                                .padding(.top, 6)
+                                .padding(.leading, 4)
+                            } label: {
+                                Label("Quick Tools & Ink Palette", systemImage: "paintpalette")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(secondaryTextColor)
+                            }
+                            .tint(BookStrideTheme.forestGreen)
+                        }
+                        .padding(.top, 6)
+                    } label: {
+                        Label("Highlight & Markup", systemImage: "highlighter")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(primaryTextColor)
+                    }
+                    .tint(BookStrideTheme.forestGreen)
+
+                    Divider()
+                }
+
+                DisclosureGroup(isExpanded: $isNotesSectionExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if activeFormat == .pdf && pageSnapshotProvider != nil {
+                            studioMenuRow(
+                                icon: "quote.opening",
+                                tint: liveTextSelection != nil ? BookStrideTheme.forestGreen : primaryTextColor,
+                                title: liveTextSelection != nil ? "Save Selected Quote" : "Capture Quote from Page",
+                                subtitle: liveTextSelection != nil ? "Live Text selection ready" : "Scan & send to Quote Cards",
+                                isLoading: isCapturingQuoteSnapshot
+                            ) {
+                                presentAfterStudioDismiss {
+                                    captureCurrentPageQuote()
+                                }
+                            }
+                            .disabled(isCapturingQuoteSnapshot)
+                        }
+
+                        studioMenuRow(
+                            icon: notePreview != nil ? "note.text.badge.plus" : "note.text",
+                            tint: notePreview != nil ? BookStrideTheme.streakAmber : primaryTextColor,
+                            title: "Quick Margin Note",
+                            subtitle: notePreview ?? "Jot a thought for Page \(currentPageNumber)"
+                        ) {
+                            marginNoteDraft = notePreview ?? ""
+                            presentAfterStudioDismiss {
+                                showingMarginNotePopover = true
+                            }
+                        }
+
+                        DisclosureGroup(isExpanded: $isMarkdownSubSectionExpanded) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                studioMenuRow(
+                                    icon: "doc.text",
+                                    tint: BookStrideTheme.forestGreen,
+                                    title: "Export Notes & Quotes (.md)",
+                                    subtitle: "Markdown for Obsidian, Notion & Notes"
+                                ) {
+                                    presentAfterStudioDismiss {
+                                        exportCurrentBookMarkdownFile()
+                                    }
+                                }
+
+                                studioMenuRow(
+                                    icon: "doc.on.clipboard",
+                                    tint: primaryTextColor,
+                                    title: "Copy Notes as Markdown",
+                                    subtitle: "Copy highlights, quotes & notes"
+                                ) {
+                                    showingStudioPopover = false
+                                    copyCurrentBookMarkdownToClipboard()
+                                }
+                            }
+                            .padding(.top, 6)
+                            .padding(.leading, 4)
+                        } label: {
+                            Label("Markdown Notes & Export", systemImage: "number.square")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(secondaryTextColor)
+                        }
+                        .tint(BookStrideTheme.forestGreen)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Label("Quotes, Notes & Markdown", systemImage: "text.quote")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(primaryTextColor)
+                }
+                .tint(BookStrideTheme.forestGreen)
+
+                Divider()
+
+                DisclosureGroup(isExpanded: $isNavigateSectionExpanded) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        studioMenuRow(
+                            icon: "list.bullet.indent",
+                            tint: primaryTextColor,
+                            title: "Contents & Bookmarks",
+                            subtitle: "Outline, notes & marked pages"
+                        ) {
+                            presentAfterStudioDismiss {
+                                showingOutlineSheet = true
+                            }
+                        }
+
+                        if let total = effectiveTotalPages, total > 1, activeFormat == .pdf {
+                            studioMenuRow(
+                                icon: "arrow.up.right.square",
+                                tint: primaryTextColor,
+                                title: "Jump to Page…",
+                                subtitle: "Currently on Page \(currentPageNumber) of \(total)"
+                            ) {
+                                goToPageInput = "\(currentPageNumber)"
+                                presentAfterStudioDismiss {
+                                    showingGoToPagePopover = true
+                                }
+                            }
                         }
                     }
+                    .padding(.top, 6)
+                } label: {
+                    Label("Contents & Navigation", systemImage: "book.pages")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(primaryTextColor)
                 }
+                .tint(BookStrideTheme.forestGreen)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .frame(minWidth: 296, idealWidth: 320, maxWidth: 336)
+        .frame(minHeight: 310, idealHeight: 420, maxHeight: 520)
+    }
 
-                studioMenuRow(
-                    icon: notePreview != nil ? "note.text.badge.plus" : "note.text",
-                    tint: notePreview != nil ? BookStrideTheme.streakAmber : primaryTextColor,
-                    title: "Quick Margin Note",
-                    subtitle: notePreview ?? "Jot a thought for Page \(currentPageNumber)"
-                ) {
-                    showingStudioPopover = false
-                    marginNoteDraft = notePreview ?? ""
-                    DispatchQueue.main.async {
-                        showingMarginNotePopover = true
-                    }
+    private func presentAfterStudioDismiss(_ action: @escaping () -> Void) {
+        showingStudioPopover = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            action()
+        }
+    }
+
+    private func enterPDFMarkupMode() {
+        showingStudioPopover = false
+        sessionActivatedPDFiumForMarkup = true
+        withAnimation(BookStrideMotion.snappy) {
+            isMarkupMode = true
+            isChromeVisible = false
+        }
+    }
+
+    private func buildCurrentBookMarkdown() -> String {
+        let entryDTOs = book.journalEntries.map {
+            JournalEntryDTO(
+                id: $0.id,
+                bookId: book.id,
+                content: $0.content,
+                entryType: $0.entryTypeRawValue,
+                pageNumber: $0.pageNumber,
+                isFavorite: $0.isFavorite,
+                createdAt: $0.createdAt,
+                updatedAt: $0.updatedAt
+            )
+        }
+        let markedPages = Set(pageAnnotationsByPage.filter { $0.value.hasVisibleMarkup }.keys)
+        return DataExportService.exportBookStudyMarkdown(
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            entries: entryDTOs,
+            pageNotes: pageNotesMap,
+            highlightedPages: markedPages,
+            bookmarkedPages: book.bookmarkedPages
+        )
+    }
+
+    private func exportCurrentBookMarkdownFile() {
+        let markdown = buildCurrentBookMarkdown()
+        do {
+            let fileURL = try DataExportService.writeMarkdownExportFile(content: markdown, filenameBase: book.title)
+            #if canImport(UIKit)
+            markdownExportURL = fileURL
+            showingMarkdownShareSheet = true
+            #elseif os(macOS)
+            MacFileExportPresenter.saveFiles([fileURL]) { saved in
+                if saved {
+                    showReaderNotice("Exported Markdown notes (.md)")
                 }
             }
+            #endif
+        } catch {
+            showReaderNotice("Markdown export failed")
+        }
+    }
 
-            Divider()
+    private func copyCurrentBookMarkdownToClipboard() {
+        let markdown = buildCurrentBookMarkdown()
+        #if canImport(UIKit)
+        UIPasteboard.general.string = markdown
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
+        #endif
+        showReaderNotice("Copied Markdown notes to clipboard")
+    }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Navigate")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(secondaryTextColor)
-
-                studioMenuRow(
-                    icon: "list.bullet.indent",
-                    tint: primaryTextColor,
-                    title: "Contents & Bookmarks",
-                    subtitle: "Outline, notes & marked pages"
-                ) {
-                    showingStudioPopover = false
-                    DispatchQueue.main.async {
-                        showingOutlineSheet = true
-                    }
-                }
-
-                if let total = effectiveTotalPages, total > 1, activeFormat == .pdf {
-                    studioMenuRow(
-                        icon: "arrow.up.right.square",
-                        tint: primaryTextColor,
-                        title: "Jump to Page…",
-                        subtitle: "Currently on Page \(currentPageNumber) of \(total)"
-                    ) {
-                        showingStudioPopover = false
-                        goToPageInput = "\(currentPageNumber)"
-                        DispatchQueue.main.async {
-                            showingGoToPagePopover = true
-                        }
-                    }
-                }
+    private func showReaderNotice(_ message: String) {
+        readerNoticeDismissTask?.cancel()
+        withAnimation(BookStrideMotion.snappy) {
+            readerNoticeToast = message
+        }
+        readerNoticeDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(BookStrideMotion.snappy) {
+                readerNoticeToast = nil
             }
         }
-        .padding(16)
-        .frame(width: 278, alignment: .leading)
     }
 
     private func studioMenuRow(
@@ -1391,11 +1674,11 @@ public struct BookReaderContainerView: View {
                 }
                 .tint(BookStrideTheme.forestGreen)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18)
         }
-        .frame(minWidth: 290, idealWidth: 344, maxWidth: 356)
-        .frame(maxHeight: 540)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 300, idealWidth: 344, maxWidth: 356)
+        .frame(minHeight: 340, idealHeight: 440, maxHeight: 540)
     }
 
     private func goToPagePopover(totalPages: Int) -> some View {
