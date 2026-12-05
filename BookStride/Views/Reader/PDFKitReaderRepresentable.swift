@@ -130,6 +130,22 @@ struct PDFKitReaderRepresentable: UIViewRepresentable {
         tap.delegate = context.coordinator
         pdfView.addGestureRecognizer(tap)
 
+        let swipeLeft = UISwipeGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(PDFKitCoordinator.handleSpreadSwipe(_:))
+        )
+        swipeLeft.direction = .left
+        swipeLeft.delegate = context.coordinator
+        pdfView.addGestureRecognizer(swipeLeft)
+
+        let swipeRight = UISwipeGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(PDFKitCoordinator.handleSpreadSwipe(_:))
+        )
+        swipeRight.direction = .right
+        swipeRight.delegate = context.coordinator
+        pdfView.addGestureRecognizer(swipeRight)
+
         let coord = context.coordinator
         DispatchQueue.main.async {
             self.onRegisterSnapshotProvider?({
@@ -200,12 +216,27 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
         )
     }
 
-    func makeNSView(context: Context) -> PDFView {
-        let pdfView = PDFView()
+    func makeNSView(context: Context) -> BookStrideMacPDFView {
+        let pdfView = BookStrideMacPDFView()
         pdfView.autoScales = true
         pdfView.displaysPageBreaks = true
         pdfView.interpolationQuality = .high
         pdfView.pageBreakMargins = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        pdfView.onHorizontalWheelPageStep = { [weak coordinator = context.coordinator] delta in
+            guard let pdfView = coordinator?.observedPDFView else { return }
+            if delta > 0 {
+                if pdfView.canGoToNextPage {
+                    pdfView.goToNextPage(nil)
+                }
+            } else if delta < 0 {
+                if pdfView.canGoToPreviousPage {
+                    pdfView.goToPreviousPage(nil)
+                }
+            }
+        }
+        pdfView.onSingleClickToggleChrome = { [weak coordinator = context.coordinator] in
+            coordinator?.handleMacSingleClick()
+        }
         context.coordinator.attach(to: pdfView)
 
         let coord = context.coordinator
@@ -228,7 +259,7 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
         return pdfView
     }
 
-    func updateNSView(_ pdfView: PDFView, context: Context) {
+    func updateNSView(_ pdfView: BookStrideMacPDFView, context: Context) {
         context.coordinator.configure(
             pdfView: pdfView,
             documentURL: documentURL,
@@ -247,6 +278,69 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
         }
     }
 }
+
+final class BookStrideMacPDFView: PDFView {
+    var onHorizontalWheelPageStep: ((Int) -> Void)?
+    var onSingleClickToggleChrome: (() -> Void)?
+    private var lastSwipePageTurnDate: Date = .distantPast
+    private var mouseDownLocationInWindow: NSPoint?
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownLocationInWindow = event.locationInWindow
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let downLoc = mouseDownLocationInWindow
+        mouseDownLocationInWindow = nil
+        let previousSelectionCount = currentSelection?.string?.count ?? 0
+        super.mouseUp(with: event)
+
+        guard event.clickCount == 1, let downLoc else { return }
+        let dx = event.locationInWindow.x - downLoc.x
+        let dy = event.locationInWindow.y - downLoc.y
+        guard (dx * dx + dy * dy) <= 16 else { return }
+
+        let currentSelectionCount = currentSelection?.string?.count ?? 0
+        if currentSelectionCount > 0 && currentSelectionCount != previousSelectionCount {
+            return
+        }
+
+        let localPt = convert(event.locationInWindow, from: nil)
+        let area = areaOfInterest(for: localPt)
+        guard !area.contains(.linkArea), !area.contains(.controlArea) else {
+            return
+        }
+        onSingleClickToggleChrome?()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let isSwipeOnlyMode = (displayMode == .singlePage || displayMode == .twoUp)
+        let fitScale = max(0.05, scaleFactorForSizeToFit)
+        let isAtFitZoom = scaleFactor <= fitScale * 1.08
+
+        if isSwipeOnlyMode, isAtFitZoom {
+            // In Swipe Pages mode, respond strictly to horizontal trackpad swipes (no vertical scrolling).
+            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else {
+                return
+            }
+            let isMomentum = !event.momentumPhase.isEmpty
+            let isPhaseStartOrEnd = event.phase == .began || event.phase == .ended || event.phase.isEmpty
+            if !isMomentum && isPhaseStartOrEnd && abs(event.scrollingDeltaX) >= 4 {
+                let now = Date()
+                if now.timeIntervalSince(lastSwipePageTurnDate) >= 0.25 {
+                    lastSwipePageTurnDate = now
+                    // Negative scrollingDeltaX = two-finger swipe left -> next page/spread.
+                    let step = event.scrollingDeltaX < 0 ? 1 : -1
+                    onHorizontalWheelPageStep?(step)
+                }
+            }
+            return
+        }
+
+        super.scrollWheel(with: event)
+    }
+}
 #endif
 
 @MainActor
@@ -256,7 +350,7 @@ final class PDFKitCoordinator: NSObject {
     private let onUserInteraction: () -> Void
     private let onToggleChrome: () -> Void
 
-    private weak var observedPDFView: PDFView?
+    weak var observedPDFView: PDFView?
     private var loadedDocumentURL: URL?
     private var currentLayoutMode: PDFPageLayoutMode?
     private var currentUseTwoPageSpread: Bool?
@@ -266,7 +360,9 @@ final class PDFKitCoordinator: NSObject {
     private var lastHandledJumpNonce: UUID?
     private var isApplyingProgrammaticNavigation = false
     private var pendingAnchorPageIndex: Int?
+    private var forceGoToPendingAnchor = false
     private var anchorRetryCount: Int = 0
+    private var confirmedAnchorPassCount: Int = 0
     private var pendingAnchorWorkItem: DispatchWorkItem?
 
     init(
@@ -300,7 +396,29 @@ final class PDFKitCoordinator: NSObject {
             name: Notification.Name.PDFViewScaleChanged,
             object: pdfView
         )
+        #if canImport(UIKit)
+        disableScrollsToTop(in: pdfView)
+        #endif
     }
+
+    #if canImport(AppKit)
+    func handleMacSingleClick() {
+        onUserInteraction()
+        onToggleChrome()
+    }
+    #endif
+
+    #if canImport(UIKit)
+    private func disableScrollsToTop(in root: UIView, depth: Int = 0) {
+        guard depth <= 4 else { return }
+        if let scrollView = root as? UIScrollView, scrollView.scrollsToTop {
+            scrollView.scrollsToTop = false
+        }
+        for child in root.subviews {
+            disableScrollsToTop(in: child, depth: depth + 1)
+        }
+    }
+    #endif
 
     func configure(
         pdfView: PDFView,
@@ -329,12 +447,20 @@ final class PDFKitCoordinator: NSObject {
             if let document = PDFDocument(url: documentURL) {
                 pdfView.document = document
                 let pageCount = document.pageCount
+                let startSlot = ReaderTrackingHelper.pdfAnchorSlotID(
+                    forPage: initialPage,
+                    pageCount: pageCount,
+                    layoutMode: layoutMode,
+                    useTwoPageSpread: useTwoPageSpread
+                )
                 let startIndex = ReaderTrackingHelper.pdfPageIndex(
-                    fromOneBasedPage: initialPage,
+                    fromOneBasedPage: startSlot,
                     pageCount: pageCount
                 )
                 pendingAnchorPageIndex = startIndex
+                forceGoToPendingAnchor = true
                 anchorRetryCount = 0
+                confirmedAnchorPassCount = 0
 
                 let outlineNodes = Self.extractOutline(from: document)
                 DispatchQueue.main.async {
@@ -347,9 +473,17 @@ final class PDFKitCoordinator: NSObject {
             let preservedIndex: Int?
             if let existingPending = pendingAnchorPageIndex {
                 preservedIndex = existingPending
-            } else if let doc = pdfView.document, let current = pdfView.currentPage {
-                let idx = doc.index(for: current)
-                preservedIndex = idx == NSNotFound ? nil : idx
+            } else if let doc = pdfView.document, doc.pageCount > 0 {
+                let targetSlot = ReaderTrackingHelper.pdfAnchorSlotID(
+                    forPage: initialPage,
+                    pageCount: doc.pageCount,
+                    layoutMode: layoutMode,
+                    useTwoPageSpread: useTwoPageSpread
+                )
+                preservedIndex = ReaderTrackingHelper.pdfPageIndex(
+                    fromOneBasedPage: targetSlot,
+                    pageCount: doc.pageCount
+                )
             } else {
                 preservedIndex = nil
             }
@@ -357,7 +491,9 @@ final class PDFKitCoordinator: NSObject {
             isApplyingProgrammaticNavigation = true
             applyLayoutMode(layoutMode, useTwoPageSpread: useTwoPageSpread, to: pdfView)
             pendingAnchorPageIndex = preservedIndex
+            forceGoToPendingAnchor = true
             anchorRetryCount = 0
+            confirmedAnchorPassCount = 0
         }
 
         if pdfView.bounds.width > 10 && pdfView.bounds.height > 10 {
@@ -425,6 +561,9 @@ final class PDFKitCoordinator: NSObject {
             pdfView.displaysAsBook = false
         }
         pdfView.autoScales = true
+        #if canImport(UIKit)
+        disableScrollsToTop(in: pdfView)
+        #endif
     }
 
     private func applyPendingAnchorIfNeeded(on pdfView: PDFView) {
@@ -433,6 +572,7 @@ final class PDFKitCoordinator: NSObject {
               targetIndex >= 0, targetIndex < doc.pageCount,
               let targetPage = doc.page(at: targetIndex) else {
             pendingAnchorPageIndex = nil
+            forceGoToPendingAnchor = false
             anchorRetryCount = 0
             isApplyingProgrammaticNavigation = false
             return
@@ -446,12 +586,20 @@ final class PDFKitCoordinator: NSObject {
             return
         }
 
+        #if canImport(UIKit)
+        pdfView.layoutIfNeeded()
+        #elseif canImport(AppKit)
+        pdfView.layoutSubtreeIfNeeded()
+        #endif
+
         let currentIdx = pdfView.currentPage.map { doc.index(for: $0) } ?? NSNotFound
-        if currentIdx != targetIndex {
+        let isTargetAlreadyVisible = currentUseTwoPageSpread == true && pdfView.visiblePages.contains(targetPage)
+        if forceGoToPendingAnchor || (currentIdx != targetIndex && !isTargetAlreadyVisible) {
+            forceGoToPendingAnchor = false
             pdfView.go(to: targetPage)
         }
 
-        schedulePendingAnchorVerification(on: pdfView, targetIndex: targetIndex, delay: 0.10)
+        schedulePendingAnchorVerification(on: pdfView, targetIndex: targetIndex, delay: 0.12)
     }
 
     private func schedulePendingAnchorVerification(
@@ -463,19 +611,32 @@ final class PDFKitCoordinator: NSObject {
         let workItem = DispatchWorkItem { [weak self, weak pdfView] in
             guard let self, let pdfView else { return }
             guard self.pendingAnchorPageIndex == targetIndex,
-                  let doc = pdfView.document else {
+                  let doc = pdfView.document,
+                  let targetPage = doc.page(at: targetIndex) else {
                 return
             }
 
             let landedIdx = pdfView.currentPage.map { doc.index(for: $0) } ?? NSNotFound
+            let isTargetVisible = self.currentUseTwoPageSpread == true && pdfView.visiblePages.contains(targetPage)
             let hasValidBounds = pdfView.bounds.width > 10 && pdfView.bounds.height > 10
+            let landedOnTarget = hasValidBounds && (landedIdx == targetIndex || isTargetVisible)
 
-            if (landedIdx != targetIndex || !hasValidBounds) && self.anchorRetryCount < 8 {
+            if landedOnTarget {
+                self.confirmedAnchorPassCount += 1
+            } else {
+                self.confirmedAnchorPassCount = 0
+                self.forceGoToPendingAnchor = true
+            }
+
+            // Confirm stability across 3 consecutive checks so async UIPageViewController/twoUp rebuilds cannot revert to page 1.
+            if self.confirmedAnchorPassCount < 3 && self.anchorRetryCount < 15 {
                 self.anchorRetryCount += 1
                 self.applyPendingAnchorIfNeeded(on: pdfView)
             } else {
                 self.pendingAnchorPageIndex = nil
+                self.forceGoToPendingAnchor = false
                 self.anchorRetryCount = 0
+                self.confirmedAnchorPassCount = 0
                 self.isApplyingProgrammaticNavigation = false
             }
         }
@@ -590,6 +751,27 @@ final class PDFKitCoordinator: NSObject {
 
 #if canImport(UIKit)
 extension PDFKitCoordinator: UIGestureRecognizerDelegate {
+    @objc func handleSpreadSwipe(_ gesture: UISwipeGestureRecognizer) {
+        guard currentLayoutMode == .singleSwipe,
+              currentUseTwoPageSpread == true,
+              let pdfView = observedPDFView else {
+            return
+        }
+        let fitScale = max(0.05, pdfView.scaleFactorForSizeToFit)
+        guard pdfView.scaleFactor <= fitScale * 1.08 else { return }
+
+        if gesture.direction == .left {
+            if pdfView.canGoToNextPage {
+                pdfView.goToNextPage(nil)
+            }
+        } else if gesture.direction == .right {
+            if pdfView.canGoToPreviousPage {
+                pdfView.goToPreviousPage(nil)
+            }
+        }
+        onUserInteraction()
+    }
+
     @objc func handleTap(_ gesture: UITapGestureRecognizer) {
         guard let pdfView = observedPDFView else { return }
         let point = gesture.location(in: pdfView)
@@ -601,6 +783,19 @@ extension PDFKitCoordinator: UIGestureRecognizerDelegate {
         }
         onUserInteraction()
         onToggleChrome()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UISwipeGestureRecognizer {
+            guard currentLayoutMode == .singleSwipe,
+                  currentUseTwoPageSpread == true,
+                  let pdfView = observedPDFView else {
+                return false
+            }
+            let fitScale = max(0.05, pdfView.scaleFactorForSizeToFit)
+            return pdfView.scaleFactor <= fitScale * 1.08
+        }
+        return true
     }
 
     func gestureRecognizer(

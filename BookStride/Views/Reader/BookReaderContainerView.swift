@@ -74,6 +74,8 @@ public struct BookReaderContainerView: View {
     @AppStorage(ReaderPreferenceKeys.trimScanMargins) private var trimScanMargins: Bool = false
     @AppStorage(ReaderPreferenceKeys.landscapeSpreadEnabled) private var landscapeSpreadEnabled: Bool = true
     @AppStorage(ReaderPreferenceKeys.autoHideToolbars) private var autoHideToolbars: Bool = true
+    @AppStorage(ReaderPreferenceKeys.showZenCornerPill) private var showZenCornerPill: Bool = false
+    @AppStorage(ReaderPreferenceKeys.hideStatusBarWhileReading) private var hideStatusBarWhileReading: Bool = true
     @AppStorage(ReaderPreferenceKeys.pencilOnlyDrawing) private var pencilOnlyDrawing: Bool = false
     @AppStorage(ReaderPreferenceKeys.epubFontSize) private var epubFontSize: Double = 19.0
     @AppStorage(ReaderPreferenceKeys.epubLineHeight) private var epubLineHeight: Double = 1.65
@@ -100,9 +102,14 @@ public struct BookReaderContainerView: View {
     @State private var isChromeVisible: Bool = true
     @State private var chromeAutoHideTask: Task<Void, Never>?
     @State private var showingOutlineSheet: Bool = false
+    @State private var showingStudioPopover: Bool = false
     @State private var showingDisplayPopover: Bool = false
     @State private var showingGoToPagePopover: Bool = false
     @State private var showingMarginNotePopover: Bool = false
+    @State private var isScanStudioExpanded: Bool = false
+    @State private var isFocusControlsExpanded: Bool = false
+    @State private var jumpUndoOriginPage: Int? = nil
+    @State private var jumpUndoDismissTask: Task<Void, Never>? = nil
     @State private var marginNoteDraft: String = ""
     @State private var goToPageInput: String = ""
     @State private var pdfZoomScale: CGFloat = 1.0
@@ -127,6 +134,7 @@ public struct BookReaderContainerView: View {
     @State private var isAutoPausedForInactivity: Bool = false
     @State private var lastInteractionDate: Date = Date()
     @State private var sessionClosedAlready: Bool = false
+    @State private var readerViewportSize: CGSize = .zero
     #if os(macOS)
     @State private var isMacFullScreen: Bool = false
     @FocusState private var isMacReaderFocused: Bool
@@ -167,6 +175,31 @@ public struct BookReaderContainerView: View {
 
     private var isTrackingThisBook: Bool {
         !isUntimedReadingMode && timerService.activeState?.bookId == book.id
+    }
+
+    private var isTwoPageSpreadActive: Bool {
+        activeFormat == .pdf && ReaderTrackingHelper.shouldUseTwoPageSpread(
+            viewportSize: readerViewportSize,
+            layoutMode: pdfLayoutMode,
+            isEnabled: landscapeSpreadEnabled
+        )
+    }
+
+    private var isAtFirstPDFSpread: Bool {
+        if isTwoPageSpreadActive, let total = effectiveTotalPages, total > 0 {
+            return ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPageNumber, pageCount: total) <= 1
+        }
+        return currentPageNumber <= 1
+    }
+
+    private var isAtLastPDFSpread: Bool {
+        guard let total = effectiveTotalPages, total > 0 else { return true }
+        if isTwoPageSpreadActive {
+            let spreads = ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: total)
+            let rep = ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPageNumber, pageCount: total)
+            return spreads.last?.first == rep
+        }
+        return currentPageNumber >= total
     }
 
     private var effectiveTotalPages: Int? {
@@ -227,16 +260,26 @@ public struct BookReaderContainerView: View {
                         bottomScrubberBar
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            } else if openedHandle != nil {
+                .transition(.opacity)
+            } else if openedHandle != nil && showZenCornerPill {
                 collapsedHUDPill
+                    .transition(.opacity)
+            }
+
+            if let undoPage = jumpUndoOriginPage, !isMarkupMode {
+                VStack {
+                    Spacer()
+                    jumpUndoBanner(originPage: undoPage)
+                        .padding(.bottom, isChromeVisible ? 104 : 28)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if let liveSelection = liveTextSelection, !isMarkupMode {
                 VStack {
                     Spacer()
                     liveTextSaveQuoteBanner(page: liveSelection.page, text: liveSelection.text)
-                        .padding(.bottom, isChromeVisible ? 98 : 26)
+                        .padding(.bottom, isChromeVisible ? (jumpUndoOriginPage != nil ? 150 : 104) : (jumpUndoOriginPage != nil ? 74 : 28))
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -250,6 +293,20 @@ public struct BookReaderContainerView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        #if os(iOS)
+        .statusBarHidden(!isChromeVisible && !isMarkupMode && hideStatusBarWhileReading)
+        #endif
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        readerViewportSize = proxy.size
+                    }
+                    .onChange(of: proxy.size) { _, newSize in
+                        readerViewportSize = newSize
+                    }
+            }
+        )
         .preferredColorScheme(theme.isDark ? .dark : nil)
         #if os(macOS)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -296,6 +353,7 @@ public struct BookReaderContainerView: View {
         }
         .onDisappear {
             chromeAutoHideTask?.cancel()
+            jumpUndoDismissTask?.cancel()
             updateIdleTimer(disabled: false)
             if !sessionClosedAlready {
                 persistAndFinalizeSessionIfNeeded()
@@ -496,229 +554,152 @@ public struct BookReaderContainerView: View {
     // MARK: - Top & Bottom Chrome
 
     private var topReaderToolbar: some View {
-        HStack(spacing: 12) {
-            Button {
-                finishAndClose()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left")
-                        .font(.caption.weight(.bold))
-                    Text("Done")
-                        .font(.subheadline.weight(.semibold))
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
+        let isMarked = book.isPageBookmarked(currentPageNumber)
+        let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
+        let hasNoteOnPage = (pageAnnotationsByPage[currentPageNumber]?.trimmedNote != nil)
+        let hasAnnotationHighlight = hasMarkupOnPage || hasNoteOnPage || liveTextSelection != nil
+
+        return HStack(spacing: 12) {
+            // Left Floating Island: Done + Book Title & Page
+            HStack(spacing: 10) {
+                Button {
+                    finishAndClose()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                        Text("Done")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundColor(primaryTextColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
-                .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(.ultraThinMaterial)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(book.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .lineLimit(1)
+                Divider()
+                    .frame(height: 18)
+                    .opacity(0.45)
 
-                HStack(spacing: 6) {
-                    Text(activeFormat.displayName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(BookStrideTheme.forestGreen)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(book.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(primaryTextColor)
+                        .lineLimit(1)
+
                     if let total = effectiveTotalPages, total > 0 {
-                        Text("• Page \(currentPageNumber) of \(total)")
+                        Text("p. \(currentPageNumber) / \(total)")
                             .font(.caption2.monospacedDigit())
-                            .foregroundColor(theme.isDark ? .white.opacity(0.7) : BookStrideTheme.mutedSlate)
+                            .foregroundColor(secondaryTextColor)
+                    } else {
+                        Text(activeFormat.displayName)
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(BookStrideTheme.forestGreen)
                     }
                 }
+                .padding(.trailing, 4)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial)
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.34 : 0.12), radius: 8, y: 3)
 
             Spacer(minLength: 8)
 
-            timerStatusPill
+            // Right Floating Island: Direct Pause + Bookmark + Studio Hub + Appearance (+ macOS Full Screen)
+            HStack(spacing: 4) {
+                timerStatusPill
 
-            // Quote Capture (OCR / Selected Text -> Journal Quote Card)
-            if activeFormat == .pdf && pageSnapshotProvider != nil {
-                Button {
-                    registerUserActivity()
-                    captureCurrentPageQuote()
-                } label: {
-                    Group {
-                        if isCapturingQuoteSnapshot {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "quote.opening")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(
-                                    liveTextSelection != nil
-                                    ? BookStrideTheme.forestGreen
-                                    : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                                )
-                        }
-                    }
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(BookStrideTheme.forestGreen, lineWidth: liveTextSelection != nil ? 1.5 : 0)
-                    )
-                }
-                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-                .disabled(isCapturingQuoteSnapshot)
-                .help("Capture Quote from Page \(currentPageNumber)")
-                .accessibilityLabel("Capture Quote from Page")
-            }
-
-            // Highlight / Pencil Markup Toggle (Scanned PDFium pages)
-            if activeFormat == .pdf && shouldUsePDFium {
                 Button {
                     registerUserActivity()
                     withAnimation(BookStrideMotion.snappy) {
-                        isMarkupMode = true
-                        isChromeVisible = false
+                        book.toggleBookmark(forPage: currentPageNumber)
+                        book.updatedAt = Date()
+                        try? modelContext.save()
                     }
                 } label: {
-                    let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
-                    Image(systemName: hasMarkupOnPage ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
+                    Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(
-                            hasMarkupOnPage
-                            ? BookStrideTheme.forestGreen
-                            : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                        )
+                        .foregroundColor(isMarked ? BookStrideTheme.streakAmber : primaryTextColor)
                         .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-                .help("Highlight & Pencil Markup")
-                .accessibilityLabel("Toggle Highlight and Pencil Markup")
-            }
+                .help(isMarked ? "Remove Bookmark" : "Bookmark Page \(currentPageNumber)")
+                .accessibilityLabel("Toggle Page Bookmark")
 
-            // Quick Margin Note Popover
-            Button {
-                registerUserActivity()
-                marginNoteDraft = pageAnnotationsByPage[currentPageNumber]?.trimmedNote ?? ""
-                showingMarginNotePopover = true
-            } label: {
-                let hasNote = (pageAnnotationsByPage[currentPageNumber]?.trimmedNote != nil)
-                Image(systemName: hasNote ? "note.text.badge.plus" : "note.text")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(
-                        hasNote
-                        ? BookStrideTheme.streakAmber
-                        : (theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    )
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .popover(isPresented: $showingMarginNotePopover, arrowEdge: .top) {
-                marginNotePopoverView
-            }
-            .help("Add Margin Note for Page \(currentPageNumber)")
-            .accessibilityLabel("Page Margin Note")
-
-            // Bookmark Toggle
-            Button {
-                registerUserActivity()
-                withAnimation(BookStrideMotion.snappy) {
-                    book.toggleBookmark(forPage: currentPageNumber)
-                    book.updatedAt = Date()
-                    try? modelContext.save()
+                Button {
+                    registerUserActivity()
+                    showingStudioPopover.toggle()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(hasAnnotationHighlight ? BookStrideTheme.forestGreen : primaryTextColor)
+                            .frame(width: 34, height: 34)
+                        if hasAnnotationHighlight {
+                            Circle()
+                                .fill(hasNoteOnPage ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                                .frame(width: 7, height: 7)
+                                .offset(x: -5, y: 6)
+                        }
+                    }
+                    .contentShape(Circle())
                 }
-            } label: {
-                let isMarked = book.isPageBookmarked(currentPageNumber)
-                Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(isMarked ? BookStrideTheme.streakAmber : (theme.isDark ? .white : BookStrideTheme.deepCharcoal))
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .help(book.isPageBookmarked(currentPageNumber) ? "Remove Bookmark" : "Bookmark Page \(currentPageNumber)")
-            .accessibilityLabel("Toggle Page Bookmark")
-
-            // Contents & Bookmarks
-            Button {
-                registerUserActivity()
-                showingOutlineSheet = true
-            } label: {
-                Image(systemName: "list.bullet.indent")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .help("Contents & Bookmarks")
-            .accessibilityLabel("Contents and Bookmarks")
-
-            // Appearance & Layout
-            Button {
-                registerUserActivity()
-                showingDisplayPopover.toggle()
-            } label: {
-                Image(systemName: "textformat.size")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .popover(isPresented: $showingDisplayPopover, arrowEdge: .top) {
-                displaySettingsPopover
-            }
-            .help("Reader Appearance & Scroll Mode")
-            .accessibilityLabel("Reader Settings")
-
-            #if os(macOS)
-            if activeFormat == .pdf && shouldUsePDFium {
-                macZoomToolbarCluster
-            }
-
-            Button {
-                registerUserActivity()
-                withAnimation(BookStrideMotion.snappy) {
-                    isChromeVisible = false
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .popover(isPresented: $showingStudioPopover, arrowEdge: .top) {
+                    studioHubPopover
                 }
-            } label: {
-                Image(systemName: "eye.slash")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .help("Hide Toolbars (H)")
+                .popover(isPresented: $showingMarginNotePopover, arrowEdge: .top) {
+                    marginNotePopoverView
+                }
+                .help("Annotate, Capture Quote & Navigate")
+                .accessibilityLabel("Reader Studio Menu")
 
-            Button {
-                registerUserActivity()
-                toggleMacFullScreen()
-            } label: {
-                Image(systemName: isMacFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(isMacFullScreen ? BookStrideTheme.forestGreen : (theme.isDark ? .white : BookStrideTheme.deepCharcoal))
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Circle())
+                Button {
+                    registerUserActivity()
+                    showingDisplayPopover.toggle()
+                } label: {
+                    Image(systemName: "textformat.size")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(primaryTextColor)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .popover(isPresented: $showingDisplayPopover, arrowEdge: .top) {
+                    displaySettingsPopover
+                }
+                .help("Reader Appearance & Settings")
+                .accessibilityLabel("Reader Settings")
+
+                #if os(macOS)
+                Button {
+                    registerUserActivity()
+                    toggleMacFullScreen()
+                } label: {
+                    Image(systemName: isMacFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(isMacFullScreen ? BookStrideTheme.forestGreen : primaryTextColor)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                .help(isMacFullScreen ? "Exit Full Screen (F)" : "Enter Full Screen (F)")
+                #endif
             }
-            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .help(isMacFullScreen ? "Exit Full Screen (F)" : "Enter Full Screen (F)")
-            #endif
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial)
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.34 : 0.12), radius: 8, y: 3)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.35)
-        }
+        .padding(.top, 14)
     }
 
     private var timerStatusPill: some View {
@@ -734,117 +715,284 @@ public struct BookReaderContainerView: View {
                 } else {
                     timerService.pauseSession()
                 }
+            },
+            onSwitchToUntimed: {
+                registerUserActivity()
+                if isTrackingThisBook {
+                    timerService.pauseSession()
+                }
+                isUntimedReadingMode = true
+            },
+            onFinishSession: {
+                finishAndClose()
             }
         )
     }
 
-    private var bottomScrubberBar: some View {
-        VStack(spacing: 8) {
-            if activeFormat == .epub && !epubChapters.isEmpty {
-                HStack(spacing: 12) {
-                    Button {
-                        openEPUBChapter(at: max(0, currentChapterIndex - 1))
-                    } label: {
-                        Label("Prev", systemImage: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .disabled(currentChapterIndex <= 0)
-                    .buttonStyle(.plain)
+    private var studioHubPopover: some View {
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
+        let hasMarkupOnPage = (pageAnnotationsByPage[currentPageNumber]?.hasVisibleMarkup == true)
+        let notePreview = pageAnnotationsByPage[currentPageNumber]?.trimmedNote
 
-                    VStack(spacing: 2) {
-                        Text(epubChapters[currentChapterIndex].title)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Text("Chapter \(currentChapterIndex + 1) of \(epubChapters.count) • Est. Page \(currentPageNumber)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundColor(theme.isDark ? .white.opacity(0.7) : BookStrideTheme.mutedSlate)
-                    }
-                    .frame(maxWidth: .infinity)
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Capture & Annotate")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(secondaryTextColor)
 
-                    Button {
-                        openEPUBChapter(at: min(epubChapters.count - 1, currentChapterIndex + 1))
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Next")
-                            Image(systemName: "chevron.right")
-                        }
-                        .font(.caption.weight(.semibold))
+                if activeFormat == .pdf && pageSnapshotProvider != nil {
+                    studioMenuRow(
+                        icon: "quote.opening",
+                        tint: liveTextSelection != nil ? BookStrideTheme.forestGreen : primaryTextColor,
+                        title: liveTextSelection != nil ? "Save Selected Quote" : "Capture Quote from Page",
+                        subtitle: liveTextSelection != nil ? "Live Text selection ready" : "Scan & send to Quote Cards",
+                        isLoading: isCapturingQuoteSnapshot
+                    ) {
+                        showingStudioPopover = false
+                        captureCurrentPageQuote()
                     }
-                    .disabled(currentChapterIndex >= epubChapters.count - 1)
-                    .buttonStyle(.plain)
-                }
-            } else if let total = effectiveTotalPages, total > 1 {
-                HStack(spacing: 12) {
-                    Button {
-                        jumpToPage(max(1, currentPageNumber - 1))
-                    } label: {
-                        Image(systemName: "chevron.left.circle.fill")
-                            .font(.title3)
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                    }
-                    .disabled(currentPageNumber <= 1)
-                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-
-                    Slider(
-                        value: $scrubberPageValue,
-                        in: 1...Double(total),
-                        step: 1,
-                        onEditingChanged: { editing in
-                            isScrubbing = editing
-                            registerUserActivity()
-                            if !editing {
-                                jumpToPage(Int(scrubberPageValue.rounded()))
-                            }
-                        }
-                    )
-                    .tint(BookStrideTheme.forestGreen)
-
-                    Button {
-                        jumpToPage(min(total, currentPageNumber + 1))
-                    } label: {
-                        Image(systemName: "chevron.right.circle.fill")
-                            .font(.title3)
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                    }
-                    .disabled(currentPageNumber >= total)
-                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                    .disabled(isCapturingQuoteSnapshot)
                 }
 
-                HStack {
-                    let displayPage = isScrubbing ? Int(scrubberPageValue.rounded()) : currentPageNumber
-                    Button {
-                        registerUserActivity()
-                        goToPageInput = "\(displayPage)"
-                        showingGoToPagePopover = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Page \(displayPage) of \(total)")
-                                .font(.caption.monospacedDigit().weight(.medium))
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 10, weight: .semibold))
-                                .opacity(0.65)
+                if activeFormat == .pdf && shouldUsePDFium {
+                    studioMenuRow(
+                        icon: hasMarkupOnPage ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle",
+                        tint: hasMarkupOnPage ? BookStrideTheme.forestGreen : primaryTextColor,
+                        title: "Highlight & Pencil Markup",
+                        subtitle: hasMarkupOnPage ? "Page \(currentPageNumber) has saved markup" : "Freehand pen, highlighter & bands"
+                    ) {
+                        showingStudioPopover = false
+                        withAnimation(BookStrideMotion.snappy) {
+                            isMarkupMode = true
+                            isChromeVisible = false
                         }
-                        .foregroundColor(theme.isDark ? .white.opacity(0.88) : BookStrideTheme.deepCharcoal)
                     }
-                    .buttonStyle(.plain)
-                    .help("Jump to a specific page")
-                    .popover(isPresented: $showingGoToPagePopover, arrowEdge: .bottom) {
-                        goToPagePopover(totalPages: total)
-                    }
+                }
 
-                    Spacer()
-                    Text("\(Int((Double(displayPage) / Double(total) * 100).rounded()))% complete")
-                        .font(.caption.monospacedDigit())
-                        .foregroundColor(BookStrideTheme.forestGreen)
+                studioMenuRow(
+                    icon: notePreview != nil ? "note.text.badge.plus" : "note.text",
+                    tint: notePreview != nil ? BookStrideTheme.streakAmber : primaryTextColor,
+                    title: "Quick Margin Note",
+                    subtitle: notePreview ?? "Jot a thought for Page \(currentPageNumber)"
+                ) {
+                    showingStudioPopover = false
+                    marginNoteDraft = notePreview ?? ""
+                    DispatchQueue.main.async {
+                        showingMarginNotePopover = true
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Navigate")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(secondaryTextColor)
+
+                studioMenuRow(
+                    icon: "list.bullet.indent",
+                    tint: primaryTextColor,
+                    title: "Contents & Bookmarks",
+                    subtitle: "Outline, notes & marked pages"
+                ) {
+                    showingStudioPopover = false
+                    DispatchQueue.main.async {
+                        showingOutlineSheet = true
+                    }
+                }
+
+                if let total = effectiveTotalPages, total > 1, activeFormat == .pdf {
+                    studioMenuRow(
+                        icon: "arrow.up.right.square",
+                        tint: primaryTextColor,
+                        title: "Jump to Page…",
+                        subtitle: "Currently on Page \(currentPageNumber) of \(total)"
+                    ) {
+                        showingStudioPopover = false
+                        goToPageInput = "\(currentPageNumber)"
+                        DispatchQueue.main.async {
+                            showingGoToPagePopover = true
+                        }
+                    }
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Divider().opacity(0.35)
+        .padding(16)
+        .frame(width: 278, alignment: .leading)
+    }
+
+    private func studioMenuRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        isLoading: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let secondaryTextColor = theme.isDark ? Color.white.opacity(0.66) : BookStrideTheme.mutedSlate
+
+        return Button {
+            registerUserActivity()
+            action()
+        } label: {
+            HStack(spacing: 11) {
+                Group {
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(tint)
+                    }
+                }
+                .frame(width: 28, height: 28)
+                .background(tint.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(primaryTextColor)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundColor(secondaryTextColor)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(secondaryTextColor.opacity(0.7))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(TactileCardButtonStyle(pressedScale: 0.98))
+    }
+
+    private var bottomScrubberBar: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Group {
+                if activeFormat == .epub && !epubChapters.isEmpty {
+                    HStack(spacing: 12) {
+                        Button {
+                            openEPUBChapter(at: max(0, currentChapterIndex - 1))
+                        } label: {
+                            Label("Prev", systemImage: "chevron.left")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .disabled(currentChapterIndex <= 0)
+                        .buttonStyle(.plain)
+
+                        VStack(spacing: 2) {
+                            Text(epubChapters[currentChapterIndex].title)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Text("Chapter \(currentChapterIndex + 1) of \(epubChapters.count) • Est. Page \(currentPageNumber)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(theme.isDark ? .white.opacity(0.7) : BookStrideTheme.mutedSlate)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        Button {
+                            openEPUBChapter(at: min(epubChapters.count - 1, currentChapterIndex + 1))
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Next")
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        .disabled(currentChapterIndex >= epubChapters.count - 1)
+                        .buttonStyle(.plain)
+                    }
+                } else if let total = effectiveTotalPages, total > 1 {
+                    VStack(spacing: 6) {
+                        HStack(spacing: 10) {
+                            Button {
+                                stepPDFPage(delta: -1)
+                            } label: {
+                                Image(systemName: "chevron.left.circle.fill")
+                                    .font(.title3)
+                                    .foregroundColor(BookStrideTheme.forestGreen)
+                            }
+                            .disabled(isAtFirstPDFSpread)
+                            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+
+                            Slider(
+                                value: $scrubberPageValue,
+                                in: 1...Double(total),
+                                step: 1,
+                                onEditingChanged: { editing in
+                                    isScrubbing = editing
+                                    registerUserActivity()
+                                    if !editing {
+                                        jumpToPage(Int(scrubberPageValue.rounded()))
+                                    }
+                                }
+                            )
+                            .tint(BookStrideTheme.forestGreen)
+
+                            Button {
+                                stepPDFPage(delta: 1)
+                            } label: {
+                                Image(systemName: "chevron.right.circle.fill")
+                                    .font(.title3)
+                                    .foregroundColor(BookStrideTheme.forestGreen)
+                            }
+                            .disabled(isAtLastPDFSpread)
+                            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                        }
+
+                        HStack {
+                            let displayPage = isScrubbing ? Int(scrubberPageValue.rounded()) : currentPageNumber
+                            Button {
+                                registerUserActivity()
+                                goToPageInput = "\(displayPage)"
+                                showingGoToPagePopover = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("Page \(displayPage) of \(total)")
+                                        .font(.caption.monospacedDigit().weight(.medium))
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .opacity(0.65)
+                                }
+                                .foregroundColor(theme.isDark ? .white.opacity(0.88) : BookStrideTheme.deepCharcoal)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Jump to a specific page")
+                            .popover(isPresented: $showingGoToPagePopover, arrowEdge: .bottom) {
+                                goToPagePopover(totalPages: total)
+                            }
+
+                            Spacer()
+
+                            Text("\(Int((Double(displayPage) / Double(total) * 100).rounded()))% complete")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(BookStrideTheme.forestGreen)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 460)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.34 : 0.12), radius: 10, y: 4)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
     }
 
     private var collapsedHUDPill: some View {
@@ -867,9 +1015,19 @@ public struct BookReaderContainerView: View {
                     Divider().frame(height: 12)
                     #endif
 
-                    ReaderCollapsedHUDTimerText(
+                    ReaderCollapsedHUDTimerButton(
                         bookId: book.id,
-                        isUntimedReadingMode: isUntimedReadingMode
+                        isUntimedReadingMode: isUntimedReadingMode,
+                        isDarkTheme: theme.isDark,
+                        onTogglePause: {
+                            registerUserActivity()
+                            if timerService.isPaused {
+                                isAutoPausedForInactivity = false
+                                timerService.resumeSession()
+                            } else {
+                                timerService.pauseSession()
+                            }
+                        }
                     )
 
                     Text("p. \(currentPageNumber)")
@@ -904,15 +1062,58 @@ public struct BookReaderContainerView: View {
                     .accessibilityLabel("Show Reader Controls")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.vertical, 8)
                 .background(.ultraThinMaterial)
                 .clipShape(Capsule())
                 .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
-                .padding(.top, 12)
-                .padding(.trailing, 16)
+                .padding(.top, 18)
+                .padding(.trailing, 18)
             }
             Spacer()
         }
+    }
+
+    private func jumpUndoBanner(originPage: Int) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                jumpUndoDismissTask?.cancel()
+                jumpUndoDismissTask = nil
+                withAnimation(BookStrideMotion.snappy) {
+                    jumpUndoOriginPage = nil
+                }
+                jumpToPage(originPage, recordUndo: false)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.uturn.backward.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                    Text("Back to p. \(originPage)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                jumpUndoDismissTask?.cancel()
+                jumpUndoDismissTask = nil
+                withAnimation(BookStrideMotion.snappy) {
+                    jumpUndoOriginPage = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss jump undo")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+        .clipShape(Capsule())
+        .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
     }
 
     private var inactivityBanner: some View {
@@ -943,210 +1144,257 @@ public struct BookReaderContainerView: View {
         let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
         let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
 
-        return VStack(alignment: .leading, spacing: 16) {
-            Text("Reader Appearance")
-                .font(.headline)
-                .foregroundColor(primaryTextColor)
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Reader Appearance")
+                    .font(.headline)
+                    .foregroundColor(primaryTextColor)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Paper Theme")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(secondaryTextColor)
-
-                HStack(spacing: 10) {
-                    ForEach(ReaderPaperTheme.allCases) { option in
-                        Button {
-                            paperThemeRaw = option.rawValue
-                        } label: {
-                            VStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(swatchColor(for: option))
-                                    .frame(height: 36)
-                                    .frame(maxWidth: .infinity)
-                                    .overlay(
-                                        Image(systemName: option.iconName)
-                                            .font(.caption)
-                                            .foregroundColor(option.isDark ? .white : BookStrideTheme.deepCharcoal)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(
-                                                theme == option ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight,
-                                                lineWidth: theme == option ? 2.5 : 1
-                                            )
-                                    )
-                                Text(option.displayName)
-                                    .font(.caption2.weight(theme == option ? .semibold : .regular))
-                                    .foregroundColor(primaryTextColor)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            if activeFormat == .pdf {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("PDF Page Navigation")
+                    Text("Paper Theme")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(secondaryTextColor)
 
-                    Picker("Layout", selection: $pdfLayoutRaw) {
-                        ForEach(PDFPageLayoutMode.allCases) { mode in
-                            Label(mode.displayName, systemImage: mode.iconName)
-                                .tag(mode.rawValue)
+                    HStack(spacing: 10) {
+                        ForEach(ReaderPaperTheme.allCases) { option in
+                            Button {
+                                paperThemeRaw = option.rawValue
+                            } label: {
+                                VStack(spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(swatchColor(for: option))
+                                        .frame(height: 36)
+                                        .frame(maxWidth: .infinity)
+                                        .overlay(
+                                            Image(systemName: option.iconName)
+                                                .font(.caption)
+                                                .foregroundColor(option.isDark ? .white : BookStrideTheme.deepCharcoal)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(
+                                                    theme == option ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight,
+                                                    lineWidth: theme == option ? 2.5 : 1
+                                                )
+                                        )
+                                    Text(option.displayName)
+                                        .font(.caption2.weight(theme == option ? .semibold : .regular))
+                                        .foregroundColor(primaryTextColor)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: .infinity)
+                }
 
-                    if pdfLayoutMode == .singleSwipe {
-                        Toggle(isOn: $landscapeSpreadEnabled) {
-                            Label("Two-Page Spread (Landscape)", systemImage: "book.pages")
+                if activeFormat == .pdf {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("PDF Page Navigation")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(secondaryTextColor)
+
+                        Picker("Layout", selection: $pdfLayoutRaw) {
+                            ForEach(PDFPageLayoutMode.allCases) { mode in
+                                Label(mode.displayName, systemImage: mode.iconName)
+                                    .tag(mode.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: .infinity)
+
+                        if pdfLayoutMode == .singleSwipe {
+                            Toggle(isOn: $landscapeSpreadEnabled) {
+                                Label("Two-Page Spread (Landscape)", systemImage: "book.pages")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(primaryTextColor)
+                            }
+                            .tint(BookStrideTheme.forestGreen)
+                            .padding(.top, 2)
+                        }
+                    }
+
+                    Divider()
+
+                    DisclosureGroup(isExpanded: $isScanStudioExpanded) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if shouldUsePDFium {
+                                HStack(spacing: 10) {
+                                    Text("Page Zoom")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(primaryTextColor)
+                                    Spacer()
+                                    HStack(spacing: 6) {
+                                        Button {
+                                            adjustPDFZoom(by: -0.2)
+                                        } label: {
+                                            Image(systemName: "minus.magnifyingglass")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(width: 28, height: 24)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .disabled(pdfZoomScale <= 1.01)
+
+                                        Button {
+                                            withAnimation(BookStrideMotion.snappy) {
+                                                pdfZoomScale = 1.0
+                                            }
+                                            registerUserActivity()
+                                        } label: {
+                                            Text("\(Int((pdfZoomScale * 100).rounded()))%")
+                                                .font(.caption.monospacedDigit().weight(.medium))
+                                                .frame(minWidth: 42)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .foregroundColor(primaryTextColor)
+                                        .help("Reset Zoom (100%)")
+
+                                        Button {
+                                            adjustPDFZoom(by: 0.2)
+                                        } label: {
+                                            Image(systemName: "plus.magnifyingglass")
+                                                .font(.caption.weight(.semibold))
+                                                .frame(width: 28, height: 24)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .disabled(pdfZoomScale >= 2.55)
+                                    }
+                                }
+
+                                Toggle(isOn: $enhanceScanContrast) {
+                                    Label("Crisp Scan Ink", systemImage: "wand.and.stars")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(primaryTextColor)
+                                }
+                                .tint(BookStrideTheme.forestGreen)
+
+                                Toggle(isOn: $trimScanMargins) {
+                                    Label("Trim White Margins", systemImage: "crop")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(primaryTextColor)
+                                }
+                                .tint(BookStrideTheme.forestGreen)
+                            }
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("PDF Rendering Engine")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(secondaryTextColor)
+
+                                Picker("Engine", selection: $pdfRendererRaw) {
+                                    ForEach(PDFRendererPreference.allCases) { option in
+                                        Text(option.shortDisplayName).tag(option.rawValue)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(maxWidth: .infinity)
+
+                                if detectedJPEG2000 && pdfRendererPreference == .automatic {
+                                    Label("Using PDFium automatically for scanned JP2 pages", systemImage: "checkmark.seal.fill")
+                                        .font(.caption2)
+                                        .foregroundColor(BookStrideTheme.forestGreen)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        Label("Scan Studio & Engine", systemImage: "camera.filters")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(primaryTextColor)
+                    }
+                    .tint(BookStrideTheme.forestGreen)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Font Size")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(secondaryTextColor)
+                            Spacer()
+                            Text("\(Int(epubFontSize)) pt")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(primaryTextColor)
+                            Stepper("", value: $epubFontSize, in: 14...32, step: 1)
+                                .labelsHidden()
+                        }
+
+                        HStack {
+                            Text("Line Spacing")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(secondaryTextColor)
+                            Spacer()
+                            Text(String(format: "%.2fx", epubLineHeight))
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(primaryTextColor)
+                            Stepper("", value: $epubLineHeight, in: 1.25...2.2, step: 0.1)
+                                .labelsHidden()
+                        }
+                    }
+                }
+
+                Divider()
+
+                DisclosureGroup(isExpanded: $isFocusControlsExpanded) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(isOn: $autoHideToolbars) {
+                            Label("Auto-Hide Into Full Screen", systemImage: "eye.slash")
                                 .font(.caption.weight(.medium))
                                 .foregroundColor(primaryTextColor)
                         }
                         .tint(BookStrideTheme.forestGreen)
-                        .padding(.top, 2)
-                    }
 
-                    if shouldUsePDFium {
-                        HStack(spacing: 10) {
-                            Text("Page Zoom")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(secondaryTextColor)
-                            Spacer()
-                            HStack(spacing: 6) {
-                                Button {
-                                    adjustPDFZoom(by: -0.2)
-                                } label: {
-                                    Image(systemName: "minus.magnifyingglass")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(width: 28, height: 24)
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(pdfZoomScale <= 1.01)
-
-                                Button {
-                                    withAnimation(BookStrideMotion.snappy) {
-                                        pdfZoomScale = 1.0
-                                    }
-                                    registerUserActivity()
-                                } label: {
-                                    Text("\(Int((pdfZoomScale * 100).rounded()))%")
-                                        .font(.caption.monospacedDigit().weight(.medium))
-                                        .frame(minWidth: 44)
-                                }
-                                .buttonStyle(.plain)
+                        #if os(iOS)
+                        Toggle(isOn: $hideStatusBarWhileReading) {
+                            Label("Hide Status Bar While Reading", systemImage: "rectangle.expand.vertical")
+                                .font(.caption.weight(.medium))
                                 .foregroundColor(primaryTextColor)
-                                .help("Reset Zoom (100%)")
-
-                                Button {
-                                    adjustPDFZoom(by: 0.2)
-                                } label: {
-                                    Image(systemName: "plus.magnifyingglass")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(width: 28, height: 24)
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(pdfZoomScale >= 2.55)
-                            }
                         }
-                        .padding(.top, 4)
+                        .tint(BookStrideTheme.forestGreen)
+                        #endif
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Scan Clarity & Framing")
+                        Toggle(isOn: $showZenCornerPill) {
+                            Label("Corner Timer Pill While Hidden", systemImage: "timer")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(primaryTextColor)
+                        }
+                        .tint(BookStrideTheme.forestGreen)
+
+                        Toggle(isOn: $keepScreenAwake) {
+                            Label("Keep Screen Awake", systemImage: "sun.max")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(primaryTextColor)
+                        }
+                        .tint(BookStrideTheme.forestGreen)
+
+                        Button {
+                            showingDisplayPopover = false
+                            withAnimation(BookStrideMotion.snappy) {
+                                isChromeVisible = false
+                            }
+                        } label: {
+                            Label("Enter Full-Screen Canvas Now", systemImage: "arrow.up.left.and.arrow.down.right")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(secondaryTextColor)
-                                .padding(.top, 4)
-
-                            Toggle(isOn: $enhanceScanContrast) {
-                                Label("Crisp Scan Ink", systemImage: "wand.and.stars")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(primaryTextColor)
-                            }
-                            .tint(BookStrideTheme.forestGreen)
-
-                            Toggle(isOn: $trimScanMargins) {
-                                Label("Trim White Margins", systemImage: "crop")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(primaryTextColor)
-                            }
-                            .tint(BookStrideTheme.forestGreen)
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.bordered)
+                        .tint(BookStrideTheme.forestGreen)
                     }
-
-                    Text("PDF Rendering Engine")
+                    .padding(.top, 8)
+                } label: {
+                    Label("Focus & Full Screen", systemImage: "sparkles.rectangle.stack")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(secondaryTextColor)
-                        .padding(.top, 4)
-
-                    Picker("Engine", selection: $pdfRendererRaw) {
-                        ForEach(PDFRendererPreference.allCases) { option in
-                            Text(option.shortDisplayName).tag(option.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: .infinity)
-
-                    if detectedJPEG2000 && pdfRendererPreference == .automatic {
-                        Label("Using PDFium automatically for scanned JP2 pages", systemImage: "checkmark.seal.fill")
-                            .font(.caption2)
-                            .foregroundColor(BookStrideTheme.forestGreen)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                        .foregroundColor(primaryTextColor)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Font Size")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(secondaryTextColor)
-                        Spacer()
-                        Text("\(Int(epubFontSize)) pt")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(primaryTextColor)
-                        Stepper("", value: $epubFontSize, in: 14...32, step: 1)
-                            .labelsHidden()
-                    }
-
-                    HStack {
-                        Text("Line Spacing")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(secondaryTextColor)
-                        Spacer()
-                        Text(String(format: "%.2fx", epubLineHeight))
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(primaryTextColor)
-                        Stepper("", value: $epubLineHeight, in: 1.25...2.2, step: 0.1)
-                            .labelsHidden()
-                    }
-                }
+                .tint(BookStrideTheme.forestGreen)
             }
-
-            Divider()
-
-            Toggle(isOn: $autoHideToolbars) {
-                Label("Auto-Hide Toolbars", systemImage: "eye.slash")
-                    .font(.subheadline)
-                    .foregroundColor(primaryTextColor)
-            }
-            .tint(BookStrideTheme.forestGreen)
-
-            Toggle(isOn: $keepScreenAwake) {
-                Label("Keep Screen Awake", systemImage: "sun.max")
-                    .font(.subheadline)
-                    .foregroundColor(primaryTextColor)
-            }
-            .tint(BookStrideTheme.forestGreen)
+            .padding(18)
         }
-        .padding(18)
-        .frame(minWidth: 280, idealWidth: 340, maxWidth: 348, alignment: .leading)
+        .frame(minWidth: 290, idealWidth: 344, maxWidth: 356)
+        .frame(maxHeight: 540)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1199,73 +1447,9 @@ public struct BookReaderContainerView: View {
         }
     }
 
-    #if os(macOS)
-    private var macZoomToolbarCluster: some View {
-        HStack(spacing: 2) {
-            Button {
-                adjustPDFZoom(by: -0.2)
-            } label: {
-                Image(systemName: "minus.magnifyingglass")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.plain)
-            .disabled(pdfZoomScale <= 1.01)
-            .help("Zoom Out (-)")
-
-            Button {
-                registerUserActivity()
-                withAnimation(BookStrideMotion.snappy) {
-                    pdfZoomScale = 1.0
-                }
-            } label: {
-                Text("\(Int((pdfZoomScale * 100).rounded()))%")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(minWidth: 38)
-                    .frame(height: 28)
-            }
-            .buttonStyle(.plain)
-            .help("Reset Zoom (0)")
-
-            Button {
-                adjustPDFZoom(by: 0.2)
-            } label: {
-                Image(systemName: "plus.magnifyingglass")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.plain)
-            .disabled(pdfZoomScale >= 2.55)
-            .help("Zoom In (+)")
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.ultraThinMaterial)
-        .clipShape(Capsule())
-    }
-
-    private func macTargetWindow() -> NSWindow? {
-        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible)
-    }
-
-    private func syncMacFullScreenState() {
-        isMacFullScreen = macTargetWindow()?.styleMask.contains(.fullScreen) == true
-    }
-
-    private func toggleMacFullScreen() {
-        guard let win = macTargetWindow() else { return }
-        win.toggleFullScreen(nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            syncMacFullScreenState()
-        }
-    }
-
-    private func stepPDFPageFromKeyboard(delta: Int) {
+    private func stepPDFPage(delta: Int) {
         let maxPage = max(1, effectiveTotalPages ?? currentPageNumber)
-        if pdfLayoutMode == .singleSwipe && landscapeSpreadEnabled {
+        if isTwoPageSpreadActive {
             let spreads = ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: maxPage)
             let rep = ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPageNumber, pageCount: maxPage)
             let idx = spreads.firstIndex(where: { $0.first == rep }) ?? 0
@@ -1282,6 +1466,23 @@ public struct BookReaderContainerView: View {
         }
     }
 
+    #if os(macOS)
+    private func macTargetWindow() -> NSWindow? {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible)
+    }
+
+    private func syncMacFullScreenState() {
+        isMacFullScreen = macTargetWindow()?.styleMask.contains(.fullScreen) == true
+    }
+
+    private func toggleMacFullScreen() {
+        guard let win = macTargetWindow() else { return }
+        win.toggleFullScreen(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            syncMacFullScreenState()
+        }
+    }
+
     private func handleMacKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard !hasActiveOverlayOrPopover && !isLoadingFile else {
             return .ignored
@@ -1289,7 +1490,7 @@ public struct BookReaderContainerView: View {
 
         if press.key == .leftArrow || press.key == .pageUp {
             if activeFormat == .pdf {
-                stepPDFPageFromKeyboard(delta: -1)
+                stepPDFPage(delta: -1)
                 return .handled
             } else if activeFormat == .epub, currentChapterIndex > 0 {
                 openEPUBChapter(at: currentChapterIndex - 1)
@@ -1297,7 +1498,7 @@ public struct BookReaderContainerView: View {
             }
         } else if press.key == .rightArrow || press.key == .pageDown || press.key == .space {
             if activeFormat == .pdf {
-                stepPDFPageFromKeyboard(delta: 1)
+                stepPDFPage(delta: 1)
                 return .handled
             } else if activeFormat == .epub, currentChapterIndex < epubChapters.count - 1 {
                 openEPUBChapter(at: currentChapterIndex + 1)
@@ -1573,7 +1774,7 @@ public struct BookReaderContainerView: View {
         }
     }
 
-    private func jumpToPage(_ targetPage: Int) {
+    private func jumpToPage(_ targetPage: Int, recordUndo: Bool = true) {
         registerUserActivity()
         if activeFormat == .epub && !epubChapters.isEmpty {
             let idx = ReaderTrackingHelper.epubChapterIndex(
@@ -1585,11 +1786,31 @@ public struct BookReaderContainerView: View {
             return
         }
 
+        let originPage = currentPageNumber
         let maxAllowed = max(1, effectiveTotalPages ?? targetPage)
         let clamped = max(1, min(maxAllowed, targetPage))
+
+        if recordUndo && ReaderJumpUndoPolicy.shouldOfferUndo(from: originPage, to: clamped) {
+            triggerJumpUndoToast(originPage: originPage)
+        }
+
         currentPageNumber = clamped
         scrubberPageValue = Double(clamped)
         navigationRequest = ReaderPageJumpRequest(page: clamped)
+    }
+
+    private func triggerJumpUndoToast(originPage: Int) {
+        jumpUndoDismissTask?.cancel()
+        withAnimation(BookStrideMotion.snappy) {
+            jumpUndoOriginPage = originPage
+        }
+        jumpUndoDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ReaderJumpUndoPolicy.toastDurationSeconds))
+            guard !Task.isCancelled else { return }
+            withAnimation(BookStrideMotion.snappy) {
+                jumpUndoOriginPage = nil
+            }
+        }
     }
 
     private func openEPUBChapter(at index: Int) {
@@ -1760,6 +1981,7 @@ public struct BookReaderContainerView: View {
 
     private var hasActiveOverlayOrPopover: Bool {
         showingOutlineSheet ||
+        showingStudioPopover ||
         showingDisplayPopover ||
         showingGoToPagePopover ||
         showingMarginNotePopover ||
@@ -2369,6 +2591,8 @@ private struct ReaderTimerStatusPill: View {
     let isUntimedReadingMode: Bool
     let isDarkTheme: Bool
     let onToggle: () -> Void
+    let onSwitchToUntimed: () -> Void
+    let onFinishSession: () -> Void
 
     private var isTrackingBook: Bool {
         !isUntimedReadingMode && timerService.activeState?.bookId == bookId
@@ -2386,42 +2610,78 @@ private struct ReaderTimerStatusPill: View {
                         .foregroundColor(isDarkTheme ? .white : BookStrideTheme.deepCharcoal)
                     Image(systemName: timerService.isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(BookStrideTheme.forestGreen)
+                        .foregroundColor(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(BookStrideTheme.forestGreen.opacity(0.14))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .frame(minHeight: 34)
+                .background((timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen).opacity(0.14))
                 .clipShape(Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(TactileCardButtonStyle(pressedScale: 0.95))
-            .help(timerService.isPaused ? "Resume Timer" : "Pause Timer")
+            .contextMenu {
+                Button {
+                    onToggle()
+                } label: {
+                    Label(timerService.isPaused ? "Resume Timer" : "Pause Timer", systemImage: timerService.isPaused ? "play.fill" : "pause.fill")
+                }
+
+                Button {
+                    onSwitchToUntimed()
+                } label: {
+                    Label("Read Without Timing", systemImage: "clock.badge.xmark")
+                }
+
+                Divider()
+
+                Button {
+                    onFinishSession()
+                } label: {
+                    Label("Finish & Save Session", systemImage: "checkmark.circle")
+                }
+            }
+            .help(timerService.isPaused ? "Resume Timer (Long-press for options)" : "Pause Timer (Long-press for options)")
         } else {
             Text("Untimed")
                 .font(.caption2.weight(.semibold))
                 .foregroundColor(isDarkTheme ? .white.opacity(0.65) : BookStrideTheme.mutedSlate)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
         }
     }
 }
 
-private struct ReaderCollapsedHUDTimerText: View {
+private struct ReaderCollapsedHUDTimerButton: View {
     @ObservedObject private var timerService = ReadingTimerService.shared
 
     let bookId: UUID
     let isUntimedReadingMode: Bool
+    let isDarkTheme: Bool
+    let onTogglePause: () -> Void
 
     var body: some View {
         if !isUntimedReadingMode && timerService.activeState?.bookId == bookId {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
-                    .frame(width: 6, height: 6)
-                Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
-                    .font(.caption2.monospacedDigit().weight(.semibold))
+            Button(action: onTogglePause) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                        .frame(width: 6, height: 6)
+                    Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundColor(isDarkTheme ? .white : BookStrideTheme.deepCharcoal)
+                    Image(systemName: timerService.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .help(timerService.isPaused ? "Resume Timer" : "Pause Timer")
         }
     }
 }

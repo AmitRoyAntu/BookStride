@@ -98,6 +98,8 @@ enum ReaderPreferenceKeys {
     static let trimScanMargins = "BookStride_Reader_TrimScanMargins"
     static let landscapeSpreadEnabled = "BookStride_Reader_LandscapeSpreadEnabled"
     static let autoHideToolbars = "BookStride_Reader_AutoHideToolbars"
+    static let showZenCornerPill = "BookStride_Reader_ShowZenCornerPill"
+    static let hideStatusBarWhileReading = "BookStride_Reader_HideStatusBarWhileReading"
     static let pencilOnlyDrawing = "BookStride_Reader_PencilOnlyDrawing"
     static let epubFontSize = "BookStride_Reader_EPUBFontSize"
     static let epubLineHeight = "BookStride_Reader_EPUBLineHeight"
@@ -212,6 +214,21 @@ enum ReaderTrackingHelper {
         if clamped == 1 { return 1 }
         // Pages [2, 3] -> 2, [4, 5] -> 4, ...
         return clamped % 2 == 0 ? clamped : clamped - 1
+    }
+
+    /// Computes the canonical 1-based anchor ID (`slotID`) for restoring or switching between reader layout modes.
+    static func pdfAnchorSlotID(
+        forPage page: Int,
+        pageCount: Int,
+        layoutMode: PDFPageLayoutMode,
+        useTwoPageSpread: Bool
+    ) -> Int {
+        guard pageCount > 0 else { return 1 }
+        let clamped = max(1, min(pageCount, page))
+        if layoutMode == .singleSwipe && useTwoPageSpread {
+            return pdfSpreadRepresentativePage(forPage: clamped, pageCount: pageCount)
+        }
+        return clamped
     }
 
     /// Activates landscape two-page spread only in paged mode on wide landscape screens (iPad landscape / desktop window).
@@ -404,5 +421,20 @@ public enum ReaderAutoHidePolicy {
         isScrubbing: Bool
     ) -> Bool {
         autoHideEnabled && isChromeVisible && !hasActiveOverlay && !isScrubbing
+    }
+}
+
+public enum ReaderJumpUndoPolicy {
+    public static let minimumJumpDistance = 4
+    public static let toastDurationSeconds: TimeInterval = 8.0
+
+    /// Offers a quick "Back to Page X" undo pill when a scrubber or outline jump skips at least `minimumJumpDistance` pages.
+    public static func shouldOfferUndo(
+        from originPage: Int,
+        to destinationPage: Int,
+        minimumJumpDistance: Int = ReaderJumpUndoPolicy.minimumJumpDistance
+    ) -> Bool {
+        guard originPage >= 1, destinationPage >= 1 else { return false }
+        return abs(destinationPage - originPage) >= max(1, minimumJumpDistance)
     }
 }

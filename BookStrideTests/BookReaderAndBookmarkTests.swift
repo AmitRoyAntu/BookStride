@@ -14,6 +14,8 @@ public enum BookReaderAndBookmarkTests {
         testScanContrastTrimAndThemeProcessing()
         testPageAnnotationCodingAndBackupRoundtrip()
         testAutoHidePolicyRules()
+        testAnchorSlotPreservationAcrossModes()
+        testJumpUndoThresholdPolicy()
         print("✅ BookReaderAndBookmarkTests passed successfully.\n")
     }
 
@@ -421,6 +423,39 @@ public enum BookReaderAndBookmarkTests {
             hasActiveOverlay: false,
             isScrubbing: true
         ))
+    }
+
+    private static func testAnchorSlotPreservationAcrossModes() {
+        // Switching from Vertical Scroll on page 17 to Swipe + Spread resolves to spread [16, 17] -> slot 16
+        let spreadSlot = ReaderTrackingHelper.pdfAnchorSlotID(
+            forPage: 17,
+            pageCount: 114,
+            layoutMode: .singleSwipe,
+            useTwoPageSpread: true
+        )
+        assert(spreadSlot == 16, "Page 17 in two-page spread should anchor to spread lead page 16, got \(spreadSlot)")
+
+        // Switching back from Swipe (single or spread) to Vertical Scroll preserves exact page 17
+        let scrollSlot = ReaderTrackingHelper.pdfAnchorSlotID(
+            forPage: 17,
+            pageCount: 114,
+            layoutMode: .continuousScroll,
+            useTwoPageSpread: true
+        )
+        assert(scrollSlot == 17, "Vertical scroll mode should anchor to exact page 17, got \(scrollSlot)")
+
+        // Clamping safety on out-of-bounds page numbers
+        assert(ReaderTrackingHelper.pdfAnchorSlotID(forPage: 0, pageCount: 20, layoutMode: .singleSwipe, useTwoPageSpread: false) == 1)
+        assert(ReaderTrackingHelper.pdfAnchorSlotID(forPage: 50, pageCount: 20, layoutMode: .continuousScroll, useTwoPageSpread: false) == 20)
+    }
+
+    private static func testJumpUndoThresholdPolicy() {
+        assert(!ReaderJumpUndoPolicy.shouldOfferUndo(from: 17, to: 18), "Single page step should not show jump undo")
+        assert(!ReaderJumpUndoPolicy.shouldOfferUndo(from: 16, to: 18), "Spread step (2 pages) should not show jump undo")
+        assert(!ReaderJumpUndoPolicy.shouldOfferUndo(from: 10, to: 13), "3-page jump is below default threshold 4")
+        assert(ReaderJumpUndoPolicy.shouldOfferUndo(from: 42, to: 1), "Accidental jump to page 1 should offer undo")
+        assert(ReaderJumpUndoPolicy.shouldOfferUndo(from: 10, to: 14), "Exactly 4-page jump should offer undo")
+        assert(!ReaderJumpUndoPolicy.shouldOfferUndo(from: 0, to: 20), "Invalid 0 page should not offer undo")
     }
 
     private static func buildStoredZipArchive(entries: [(name: String, content: Data)]) -> Data {

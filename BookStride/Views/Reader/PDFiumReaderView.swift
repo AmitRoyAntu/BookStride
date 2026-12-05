@@ -1,6 +1,12 @@
 import SwiftUI
 import CoreGraphics
 import PDFiumBridge
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(AppKit)
+import AppKit
+#endif
 
 // MARK: - PDFium Thread-Safe Engine
 
@@ -270,6 +276,8 @@ struct PDFiumReaderView: View {
     @StateObject private var model = PDFiumViewModel()
     @State private var scrolledPageID: Int?
     @State private var didInitialScroll: Bool = false
+    @State private var pendingAnchorTarget: Int? = nil
+    @State private var anchorTask: Task<Void, Never>? = nil
     @State private var activeLiveTextSelection: (page: Int, text: String)? = nil
     @GestureState private var verticalPinchScale: CGFloat = 1.0
 
@@ -318,7 +326,6 @@ struct PDFiumReaderView: View {
                             if layoutMode == .singleSwipe {
                                 horizontalPagedReader(
                                     geo: geo,
-                                    scrollProxy: scrollProxy,
                                     useTwoPageSpread: useTwoPageSpread
                                 )
                             } else {
@@ -330,41 +337,61 @@ struct PDFiumReaderView: View {
                         }
                         .onChange(of: navigationRequest) { _, request in
                             guard let request, model.pageCount > 0 else { return }
-                            let target = min(max(1, request.page), model.pageCount)
-                            let scrollID = useTwoPageSpread
-                                ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: target, pageCount: model.pageCount)
-                                : target
-                            let anchor: UnitPoint = layoutMode == .singleSwipe ? .center : .top
-                            scrollProxy.scrollTo(scrollID, anchor: anchor)
-                            scrolledPageID = scrollID
+                            let target = ReaderTrackingHelper.pdfAnchorSlotID(
+                                forPage: request.page,
+                                pageCount: model.pageCount,
+                                layoutMode: layoutMode,
+                                useTwoPageSpread: useTwoPageSpread
+                            )
+                            if layoutMode == .continuousScroll {
+                                anchorTask?.cancel()
+                                pendingAnchorTarget = nil
+                                didInitialScroll = true
+                                scrollProxy.scrollTo(target, anchor: .top)
+                                scrolledPageID = target
+                            } else {
+                                zoomScale = 1.0
+                                if currentPage != target {
+                                    currentPage = target
+                                }
+                            }
                             model.prefetchAround(page: target, options: processingOptions(), includeSpread: useTwoPageSpread)
                             navigationRequest = nil
                         }
                         .onChange(of: useTwoPageSpread) { _, newSpread in
                             guard model.pageCount > 0 else { return }
-                            let anchorID = newSpread
-                                ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount)
-                                : currentPage
-                            DispatchQueue.main.async {
-                                scrollProxy.scrollTo(anchorID, anchor: .center)
-                                scrolledPageID = anchorID
+                            let anchorID = ReaderTrackingHelper.pdfAnchorSlotID(
+                                forPage: currentPage,
+                                pageCount: model.pageCount,
+                                layoutMode: layoutMode,
+                                useTwoPageSpread: newSpread
+                            )
+                            if layoutMode == .singleSwipe, currentPage != anchorID {
+                                currentPage = anchorID
                             }
+                            model.prefetchAround(page: anchorID, options: processingOptions(), includeSpread: newSpread)
                         }
                     }
                 }
             }
         }
         .task(id: documentURL) {
+            anchorTask?.cancel()
             didInitialScroll = false
+            pendingAnchorTarget = nil
             await model.loadDocument(url: documentURL)
             if model.pageCount > 0 {
                 let target = min(max(1, currentPage), model.pageCount)
                 model.trackedPageNumber = target
                 model.currentProcessingOptions = processingOptions(highRes: false)
+                pendingAnchorTarget = target
                 scrolledPageID = target
                 onDocumentLoaded(model.pageCount, model.outline)
                 registerSnapshotClosure()
             }
+        }
+        .onDisappear {
+            anchorTask?.cancel()
         }
         .onChange(of: currentPage) { _, newPage in
             model.trackedPageNumber = newPage
@@ -375,11 +402,29 @@ struct PDFiumReaderView: View {
         .onChange(of: trimScanMargins) { _, _ in
             model.currentProcessingOptions = processingOptions(highRes: false)
         }
-        .onChange(of: layoutMode) { _, _ in
-            didInitialScroll = false
+        .onChange(of: layoutMode) { _, newMode in
+            anchorTask?.cancel()
+            let preserved = min(max(1, currentPage), max(1, model.pageCount))
+            if newMode == .singleSwipe {
+                didInitialScroll = true
+                pendingAnchorTarget = nil
+                if currentPage != preserved && model.pageCount > 0 {
+                    currentPage = preserved
+                }
+            } else {
+                didInitialScroll = false
+                pendingAnchorTarget = preserved
+                scrolledPageID = preserved
+            }
         }
         .onChange(of: scrolledPageID) { _, newID in
-            guard let newID, didInitialScroll, model.pageCount > 0 else { return }
+            guard let newID,
+                  didInitialScroll,
+                  pendingAnchorTarget == nil,
+                  layoutMode == .continuousScroll,
+                  model.pageCount > 0 else {
+                return
+            }
             let clamped = min(max(1, newID), model.pageCount)
             if currentPage != clamped {
                 currentPage = clamped
@@ -389,7 +434,7 @@ struct PDFiumReaderView: View {
             if !isMarkupMode {
                 onScrollOrPageTurnInteraction?()
             }
-            model.prefetchAround(page: clamped, options: processingOptions(), includeSpread: landscapeSpreadEnabled && layoutMode == .singleSwipe)
+            model.prefetchAround(page: clamped, options: processingOptions(), includeSpread: false)
         }
     }
 
@@ -422,7 +467,6 @@ struct PDFiumReaderView: View {
     @ViewBuilder
     private func horizontalPagedReader(
         geo: GeometryProxy,
-        scrollProxy: ScrollViewProxy,
         useTwoPageSpread: Bool
     ) -> some View {
         let topInset: CGFloat = isChromeVisible ? 64 : 18
@@ -432,78 +476,136 @@ struct PDFiumReaderView: View {
             ? ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: model.pageCount)
             : (1...model.pageCount).map { [$0] }
 
-        ZStack {
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 0) {
-                    ForEach(spreads, id: \.first!) { spreadPages in
-                        let slotID = spreadPages[0]
-                        PDFiumSpreadSlotView(
-                            pages: spreadPages,
-                            baseOptions: baseOptions,
-                            theme: theme,
-                            zoomScale: $zoomScale,
-                            allowsFreePanZoom: true,
-                            isMarkupMode: isMarkupMode,
-                            activeTool: activeMarkupTool,
-                            activeColor: activeMarkupColor,
-                            pencilOnlyDrawing: pencilOnlyDrawing,
-                            pageHighlights: pageHighlights,
-                            pageDrawings: pageDrawings,
-                            model: model,
-                            onHighlightsChanged: onHighlightsChanged,
-                            onDrawingChanged: onDrawingChanged,
-                            onLiveTextSelectionChanged: { pageNum, text in
-                                if let pageNum, let text, !text.isEmpty {
-                                    model.trackedLiveText = (pageNum, text)
-                                } else {
-                                    model.trackedLiveText = nil
-                                }
-                                onLiveTextSelectionChanged(pageNum, text)
-                            },
-                            onToggleChrome: onToggleChrome,
-                            onUserInteraction: onUserInteraction
-                        )
-                        .padding(.top, topInset)
-                        .padding(.bottom, bottomInset)
-                        .padding(.horizontal, 18)
-                        .frame(width: max(1, geo.size.width), height: max(1, geo.size.height))
-                        .id(slotID)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.paging)
-            .scrollDisabled(isMarkupMode)
-            .scrollPosition(id: $scrolledPageID)
-            .onAppear {
-                anchorInitialPageIfNeeded(scrollProxy: scrollProxy, useTwoPageSpread: useTwoPageSpread)
-            }
-            .animation(BookStrideMotion.snappy, value: isChromeVisible)
+        #if os(iOS)
+        let anchorSlotID = ReaderTrackingHelper.pdfAnchorSlotID(
+            forPage: currentPage,
+            pageCount: model.pageCount,
+            layoutMode: .singleSwipe,
+            useTwoPageSpread: useTwoPageSpread
+        )
 
-            #if os(macOS)
+        PDFiumPageControllerRepresentable(
+            documentURL: documentURL,
+            spreads: spreads,
+            anchorSlotID: anchorSlotID,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            baseOptions: baseOptions,
+            theme: theme,
+            zoomScale: zoomScale,
+            isMarkupMode: isMarkupMode,
+            activeTool: activeMarkupTool,
+            activeColor: activeMarkupColor,
+            pencilOnlyDrawing: pencilOnlyDrawing,
+            pageHighlights: pageHighlights,
+            pageDrawings: pageDrawings,
+            model: model,
+            onZoomScaleChanged: { newZoom in
+                if abs(zoomScale - newZoom) > 0.02 {
+                    zoomScale = newZoom
+                }
+            },
+            onSlotSelected: { newSlotID in
+                let clamped = min(max(1, newSlotID), model.pageCount)
+                if zoomScale > 1.02 {
+                    zoomScale = 1.0
+                }
+                if currentPage != clamped {
+                    currentPage = clamped
+                }
+                model.trackedPageNumber = clamped
+                onUserInteraction()
+                if !isMarkupMode {
+                    onScrollOrPageTurnInteraction?()
+                }
+                model.prefetchAround(page: clamped, options: processingOptions(), includeSpread: useTwoPageSpread)
+            },
+            onHighlightsChanged: onHighlightsChanged,
+            onDrawingChanged: onDrawingChanged,
+            onLiveTextSelectionChanged: { pageNum, text in
+                if let pageNum, let text, !text.isEmpty {
+                    model.trackedLiveText = (pageNum, text)
+                } else {
+                    model.trackedLiveText = nil
+                }
+                onLiveTextSelectionChanged(pageNum, text)
+            },
+            onToggleChrome: onToggleChrome,
+            onUserInteraction: onUserInteraction
+        )
+        .onAppear {
+            model.prefetchAround(page: anchorSlotID, options: processingOptions(), includeSpread: useTwoPageSpread)
+        }
+        #elseif os(macOS)
+        let activeRep = useTwoPageSpread
+            ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount)
+            : min(max(1, currentPage), model.pageCount)
+        let activeSpread = spreads.first(where: { $0.first == activeRep }) ?? spreads.first ?? [1]
+
+        ZStack {
+            PDFiumSpreadSlotView(
+                pages: activeSpread,
+                baseOptions: baseOptions,
+                theme: theme,
+                zoomScale: $zoomScale,
+                allowsFreePanZoom: true,
+                isMarkupMode: isMarkupMode,
+                activeTool: activeMarkupTool,
+                activeColor: activeMarkupColor,
+                pencilOnlyDrawing: pencilOnlyDrawing,
+                pageHighlights: pageHighlights,
+                pageDrawings: pageDrawings,
+                model: model,
+                onHighlightsChanged: onHighlightsChanged,
+                onDrawingChanged: onDrawingChanged,
+                onLiveTextSelectionChanged: { pageNum, text in
+                    if let pageNum, let text, !text.isEmpty {
+                        model.trackedLiveText = (pageNum, text)
+                    } else {
+                        model.trackedLiveText = nil
+                    }
+                    onLiveTextSelectionChanged(pageNum, text)
+                },
+                onToggleChrome: onToggleChrome,
+                onUserInteraction: onUserInteraction
+            )
+            .id("\(activeRep)_\(useTwoPageSpread)")
+            .padding(.top, topInset)
+            .padding(.bottom, bottomInset)
+            .padding(.horizontal, 18)
+            .frame(width: max(1, geo.size.width), height: max(1, geo.size.height))
+            .animation(BookStrideMotion.snappy, value: isChromeVisible)
+            .background(
+                MacHorizontalSwipePageTurnOverlay(
+                    isEnabled: !isMarkupMode && zoomScale <= 1.02 && model.pageCount > 1,
+                    onStepSpread: { delta in
+                        stepSpread(by: delta, useTwoPageSpread: useTwoPageSpread)
+                    }
+                )
+            )
+            .task(id: "\(activeRep)_\(useTwoPageSpread)_\(baseOptions.cacheSuffix)") {
+                model.prefetchAround(page: activeRep, options: processingOptions(), includeSpread: useTwoPageSpread)
+            }
+
             if model.pageCount > 1 && !isMarkupMode {
                 HStack {
-                    if currentPage > 1 {
+                    if activeRep > 1 {
                         macPageArrowButton(systemName: "chevron.left") {
-                            stepSpread(by: -1, useTwoPageSpread: useTwoPageSpread, scrollProxy: scrollProxy)
+                            stepSpread(by: -1, useTwoPageSpread: useTwoPageSpread)
                         }
                     }
                     Spacer()
-                    let lastPageInView = useTwoPageSpread
-                        ? (ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount) == 1
-                            ? 1
-                            : min(model.pageCount, ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPage, pageCount: model.pageCount) + 1))
-                        : currentPage
+                    let lastPageInView = activeSpread.last ?? activeRep
                     if lastPageInView < model.pageCount {
                         macPageArrowButton(systemName: "chevron.right") {
-                            stepSpread(by: 1, useTwoPageSpread: useTwoPageSpread, scrollProxy: scrollProxy)
+                            stepSpread(by: 1, useTwoPageSpread: useTwoPageSpread)
                         }
                     }
                 }
                 .padding(.horizontal, 14)
             }
-            #endif
         }
+        #endif
     }
 
     @ViewBuilder
@@ -562,6 +664,9 @@ struct PDFiumReaderView: View {
         }
         .scrollDisabled(isMarkupMode)
         .scrollPosition(id: $scrolledPageID)
+        #if os(iOS)
+        .background(DisableAncestorScrollToTopView())
+        #endif
         #if os(macOS)
         .simultaneousGesture(
             MagnifyGesture()
@@ -596,7 +701,7 @@ struct PDFiumReaderView: View {
         .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
     }
 
-    private func stepSpread(by delta: Int, useTwoPageSpread: Bool, scrollProxy: ScrollViewProxy) {
+    private func stepSpread(by delta: Int, useTwoPageSpread: Bool) {
         let target: Int
         if useTwoPageSpread {
             let spreads = ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: model.pageCount)
@@ -609,28 +714,51 @@ struct PDFiumReaderView: View {
         }
         guard target != currentPage else { return }
         onUserInteraction()
-        withAnimation(BookStrideMotion.snappy) {
-            scrollProxy.scrollTo(target, anchor: .center)
-            scrolledPageID = target
+        if !isMarkupMode {
+            onScrollOrPageTurnInteraction?()
         }
-        currentPage = target
+        if zoomScale > 1.02 {
+            zoomScale = 1.0
+        }
+        withAnimation(BookStrideMotion.snappy) {
+            currentPage = target
+        }
         model.prefetchAround(page: target, options: processingOptions(), includeSpread: useTwoPageSpread)
     }
     #endif
 
     private func anchorInitialPageIfNeeded(scrollProxy: ScrollViewProxy, useTwoPageSpread: Bool) {
         guard !didInitialScroll, model.pageCount > 0 else { return }
-        let clamped = min(max(1, currentPage), model.pageCount)
-        let targetID = useTwoPageSpread
-            ? ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: clamped, pageCount: model.pageCount)
-            : clamped
-        DispatchQueue.main.async {
-            scrollProxy.scrollTo(targetID, anchor: layoutMode == .singleSwipe ? .center : .top)
-            scrolledPageID = targetID
-            model.prefetchAround(page: targetID, options: processingOptions(), includeSpread: useTwoPageSpread)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                didInitialScroll = true
+        let targetID = ReaderTrackingHelper.pdfAnchorSlotID(
+            forPage: pendingAnchorTarget ?? currentPage,
+            pageCount: model.pageCount,
+            layoutMode: layoutMode,
+            useTwoPageSpread: useTwoPageSpread
+        )
+        pendingAnchorTarget = targetID
+        scrolledPageID = targetID
+        model.prefetchAround(page: targetID, options: processingOptions(), includeSpread: useTwoPageSpread)
+
+        anchorTask?.cancel()
+        anchorTask = Task { @MainActor in
+            let delaysMs: [UInt64] = [0, 50, 120, 220, 340]
+            for (pass, delayMs) in delaysMs.enumerated() {
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                }
+                guard !Task.isCancelled else { return }
+
+                if scrolledPageID != targetID || pass == 0 {
+                    scrollProxy.scrollTo(targetID, anchor: layoutMode == .singleSwipe ? .center : .top)
+                    scrolledPageID = targetID
+                } else if pass >= 2 {
+                    // LazyVStack has remained stably anchored on targetID across layout passes
+                    break
+                }
             }
+            guard !Task.isCancelled else { return }
+            pendingAnchorTarget = nil
+            didInitialScroll = true
         }
     }
 }
@@ -1064,6 +1192,90 @@ private struct PDFiumSpreadSlotView: View {
     #endif
 }
 
+#if os(macOS)
+private struct MacHorizontalSwipePageTurnOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    let onStepSpread: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isEnabled: isEnabled, onStepSpread: onStepSpread)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.hostView = view
+        context.coordinator.installMonitorIfNeeded()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onStepSpread = onStepSpread
+        context.coordinator.hostView = nsView
+    }
+
+    @MainActor
+    final class Coordinator {
+        var isEnabled: Bool
+        var onStepSpread: (Int) -> Void
+        weak var hostView: NSView?
+        private var monitor: Any?
+        private var lastTurnTime: Date = .distantPast
+
+        init(isEnabled: Bool, onStepSpread: @escaping (Int) -> Void) {
+            self.isEnabled = isEnabled
+            self.onStepSpread = onStepSpread
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        func installMonitorIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self,
+                      self.isEnabled,
+                      let hostView = self.hostView,
+                      let window = hostView.window,
+                      event.window === window,
+                      window.isKeyWindow,
+                      window.sheets.isEmpty else {
+                    return event
+                }
+
+                // Only trigger page turns if there is no active momentum coasting and cursor is inside the reader view
+                let locInView = hostView.convert(event.locationInWindow, from: nil)
+                guard hostView.bounds.contains(locInView) else {
+                    return event
+                }
+                guard event.momentumPhase.isEmpty else {
+                    return nil
+                }
+
+                let dx = event.scrollingDeltaX
+                let dy = event.scrollingDeltaY
+                // Swipe Pages mode uses horizontal two-finger swipes only (no vertical scrolling).
+                guard abs(dx) > abs(dy), abs(dx) >= 6 else {
+                    return event
+                }
+
+                let now = Date()
+                if now.timeIntervalSince(self.lastTurnTime) >= 0.26 {
+                    self.lastTurnTime = now
+                    // Negative deltaX = horizontal swipe left -> next page/spread.
+                    let step = dx < 0 ? 1 : -1
+                    self.onStepSpread(step)
+                }
+                return nil
+            }
+        }
+    }
+}
+#endif
+
 private struct PDFiumPageThemeModifier: ViewModifier {
     let theme: ReaderPaperTheme
 
@@ -1086,3 +1298,321 @@ private struct PDFiumPageThemeModifier: ViewModifier {
         }
     }
 }
+
+#if os(iOS)
+private struct PDFiumPagedSlotProps: Equatable {
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let baseOptions: PDFScanProcessingOptions
+    let theme: ReaderPaperTheme
+    let zoomScaleRounded: Int
+    let isMarkupMode: Bool
+    let activeTool: ReaderMarkupTool
+    let activeColor: ReaderMarkupColor
+    let pencilOnlyDrawing: Bool
+    let pageHighlights: [Int: [PDFPageHighlightRect]]
+    let pageDrawings: [Int: Data]
+
+    init(
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        baseOptions: PDFScanProcessingOptions,
+        theme: ReaderPaperTheme,
+        zoomScale: CGFloat,
+        isMarkupMode: Bool,
+        activeTool: ReaderMarkupTool,
+        activeColor: ReaderMarkupColor,
+        pencilOnlyDrawing: Bool,
+        pages: [Int],
+        allHighlights: [Int: [PDFPageHighlightRect]],
+        allDrawings: [Int: Data]
+    ) {
+        self.topInset = topInset
+        self.bottomInset = bottomInset
+        self.baseOptions = baseOptions
+        self.theme = theme
+        self.zoomScaleRounded = Int((zoomScale * 200).rounded())
+        self.isMarkupMode = isMarkupMode
+        self.activeTool = activeTool
+        self.activeColor = activeColor
+        self.pencilOnlyDrawing = pencilOnlyDrawing
+        var filteredHighlights: [Int: [PDFPageHighlightRect]] = [:]
+        var filteredDrawings: [Int: Data] = [:]
+        for page in pages {
+            if let h = allHighlights[page] {
+                filteredHighlights[page] = h
+            }
+            if let d = allDrawings[page] {
+                filteredDrawings[page] = d
+            }
+        }
+        self.pageHighlights = filteredHighlights
+        self.pageDrawings = filteredDrawings
+    }
+}
+
+private final class PDFiumSpreadHostingController: UIHostingController<AnyView> {
+    let slotID: Int
+    let pages: [Int]
+    var appliedProps: PDFiumPagedSlotProps
+
+    init(slotID: Int, pages: [Int], appliedProps: PDFiumPagedSlotProps, rootView: AnyView) {
+        self.slotID = slotID
+        self.pages = pages
+        self.appliedProps = appliedProps
+        super.init(rootView: rootView)
+        view.backgroundColor = .clear
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+/// Deterministic `UIPageViewController` pager for Swipe Pages on iOS/iPadOS.
+/// Unlike SwiftUI `TabView(.page)`, toggling two-page spread or changing layouts
+/// updates its spread list cleanly without ever resetting `selection` back to Page 1.
+private struct PDFiumPageControllerRepresentable: UIViewControllerRepresentable {
+    let documentURL: URL
+    let spreads: [[Int]]
+    let anchorSlotID: Int
+    let topInset: CGFloat
+    let bottomInset: CGFloat
+    let baseOptions: PDFScanProcessingOptions
+    let theme: ReaderPaperTheme
+    let zoomScale: CGFloat
+    let isMarkupMode: Bool
+    let activeTool: ReaderMarkupTool
+    let activeColor: ReaderMarkupColor
+    let pencilOnlyDrawing: Bool
+    let pageHighlights: [Int: [PDFPageHighlightRect]]
+    let pageDrawings: [Int: Data]
+    let model: PDFiumViewModel
+    let onZoomScaleChanged: (CGFloat) -> Void
+    let onSlotSelected: (Int) -> Void
+    let onHighlightsChanged: (_ pageNumber: Int, _ highlights: [PDFPageHighlightRect]) -> Void
+    let onDrawingChanged: (_ pageNumber: Int, _ drawingData: Data?) -> Void
+    let onLiveTextSelectionChanged: (_ pageNumber: Int?, _ selectedText: String?) -> Void
+    let onToggleChrome: () -> Void
+    let onUserInteraction: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let pageVC = UIPageViewController(
+            transitionStyle: .scroll,
+            navigationOrientation: .horizontal,
+            options: [.interPageSpacing: 18]
+        )
+        pageVC.view.backgroundColor = .clear
+        pageVC.dataSource = context.coordinator
+        pageVC.delegate = context.coordinator
+
+        let initialVC = context.coordinator.makeController(forSlotID: anchorSlotID)
+        pageVC.setViewControllers([initialVC], direction: .forward, animated: false)
+        context.coordinator.configureInternalScrollView(on: pageVC, allowSwipe: shouldAllowSwipe)
+        return pageVC
+    }
+
+    func updateUIViewController(_ pageVC: UIPageViewController, context: Context) {
+        let coord = context.coordinator
+        let previousDocURL = coord.parent.documentURL
+        let previousSpreads = coord.parent.spreads
+        coord.parent = self
+
+        coord.configureInternalScrollView(on: pageVC, allowSwipe: shouldAllowSwipe)
+
+        let structureChanged = (previousDocURL != documentURL || previousSpreads != spreads)
+        coord.currentAnchorSlotID = anchorSlotID
+
+        let visibleVC = pageVC.viewControllers?.first as? PDFiumSpreadHostingController
+        if structureChanged || visibleVC?.slotID != anchorSlotID {
+            let direction: UIPageViewController.NavigationDirection = (visibleVC?.slotID ?? anchorSlotID) <= anchorSlotID
+                ? .forward
+                : .reverse
+            if structureChanged {
+                // Flush UIPageViewController's cached neighbor controllers so stale single-page/spread groupings cannot linger.
+                pageVC.dataSource = nil
+                pageVC.dataSource = coord
+            }
+            let targetVC = coord.makeController(forSlotID: anchorSlotID)
+            coord.isProgrammaticallySettingPage = true
+            pageVC.setViewControllers([targetVC], direction: direction, animated: false)
+            coord.isProgrammaticallySettingPage = false
+        } else if let visibleVC {
+            coord.syncPropsIfNeeded(on: visibleVC)
+        }
+    }
+
+    private var shouldAllowSwipe: Bool {
+        !isMarkupMode && zoomScale <= 1.02 && spreads.count > 1
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: PDFiumPageControllerRepresentable
+        var currentAnchorSlotID: Int
+        var isProgrammaticallySettingPage = false
+
+        init(_ parent: PDFiumPageControllerRepresentable) {
+            self.parent = parent
+            self.currentAnchorSlotID = parent.anchorSlotID
+            super.init()
+        }
+
+        func configureInternalScrollView(on pageVC: UIPageViewController, allowSwipe: Bool) {
+            guard let scrollView = pageVC.view.subviews.compactMap({ $0 as? UIScrollView }).first else {
+                return
+            }
+            if scrollView.isScrollEnabled != allowSwipe {
+                scrollView.isScrollEnabled = allowSwipe
+            }
+            scrollView.scrollsToTop = false
+            scrollView.alwaysBounceVertical = false
+            scrollView.showsVerticalScrollIndicator = false
+            scrollView.showsHorizontalScrollIndicator = false
+        }
+
+        private func currentProps(for pages: [Int]) -> PDFiumPagedSlotProps {
+            PDFiumPagedSlotProps(
+                topInset: parent.topInset,
+                bottomInset: parent.bottomInset,
+                baseOptions: parent.baseOptions,
+                theme: parent.theme,
+                zoomScale: parent.zoomScale,
+                isMarkupMode: parent.isMarkupMode,
+                activeTool: parent.activeTool,
+                activeColor: parent.activeColor,
+                pencilOnlyDrawing: parent.pencilOnlyDrawing,
+                pages: pages,
+                allHighlights: parent.pageHighlights,
+                allDrawings: parent.pageDrawings
+            )
+        }
+
+        private func buildRootView(for pages: [Int]) -> AnyView {
+            let snap = parent
+            let zoomBinding = Binding<CGFloat>(
+                get: { [weak self] in self?.parent.zoomScale ?? snap.zoomScale },
+                set: { [weak self] newValue in (self?.parent ?? snap).onZoomScaleChanged(newValue) }
+            )
+            return AnyView(
+                PDFiumSpreadSlotView(
+                    pages: pages,
+                    baseOptions: snap.baseOptions,
+                    theme: snap.theme,
+                    zoomScale: zoomBinding,
+                    allowsFreePanZoom: true,
+                    isMarkupMode: snap.isMarkupMode,
+                    activeTool: snap.activeTool,
+                    activeColor: snap.activeColor,
+                    pencilOnlyDrawing: snap.pencilOnlyDrawing,
+                    pageHighlights: snap.pageHighlights,
+                    pageDrawings: snap.pageDrawings,
+                    model: snap.model,
+                    onHighlightsChanged: snap.onHighlightsChanged,
+                    onDrawingChanged: snap.onDrawingChanged,
+                    onLiveTextSelectionChanged: snap.onLiveTextSelectionChanged,
+                    onToggleChrome: snap.onToggleChrome,
+                    onUserInteraction: snap.onUserInteraction
+                )
+                .padding(.top, snap.topInset)
+                .padding(.bottom, snap.bottomInset)
+                .padding(.horizontal, 18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(BookStrideMotion.snappy, value: snap.topInset)
+            )
+        }
+
+        func syncPropsIfNeeded(on controller: PDFiumSpreadHostingController) {
+            let nextProps = currentProps(for: controller.pages)
+            guard controller.appliedProps != nextProps else { return }
+            controller.appliedProps = nextProps
+            controller.rootView = buildRootView(for: controller.pages)
+        }
+
+        func makeController(forSlotID slotID: Int) -> PDFiumSpreadHostingController {
+            let spreadPages = parent.spreads.first(where: { $0.first == slotID }) ?? parent.spreads.first ?? [1]
+            let resolvedSlot = spreadPages[0]
+            let props = currentProps(for: spreadPages)
+            return PDFiumSpreadHostingController(
+                slotID: resolvedSlot,
+                pages: spreadPages,
+                appliedProps: props,
+                rootView: buildRootView(for: spreadPages)
+            )
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let hosting = viewController as? PDFiumSpreadHostingController,
+                  let idx = parent.spreads.firstIndex(where: { $0.first == hosting.slotID }),
+                  idx > 0 else {
+                return nil
+            }
+            return makeController(forSlotID: parent.spreads[idx - 1][0])
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let hosting = viewController as? PDFiumSpreadHostingController,
+                  let idx = parent.spreads.firstIndex(where: { $0.first == hosting.slotID }),
+                  idx + 1 < parent.spreads.count else {
+                return nil
+            }
+            return makeController(forSlotID: parent.spreads[idx + 1][0])
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard completed,
+                  !isProgrammaticallySettingPage,
+                  let hosting = pageViewController.viewControllers?.first as? PDFiumSpreadHostingController else {
+                return
+            }
+            currentAnchorSlotID = hosting.slotID
+            parent.onSlotSelected(hosting.slotID)
+        }
+    }
+}
+
+private struct DisableAncestorScrollToTopView: UIViewRepresentable {
+    func makeUIView(context: Context) -> IntrospectView {
+        IntrospectView()
+    }
+
+    func updateUIView(_ uiView: IntrospectView, context: Context) {
+        uiView.disableAncestorScrollToTop()
+    }
+
+    final class IntrospectView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            disableAncestorScrollToTop()
+        }
+
+        func disableAncestorScrollToTop() {
+            var current: UIView? = superview
+            var depth = 0
+            while let view = current, depth < 6 {
+                if let scrollView = view as? UIScrollView, scrollView.scrollsToTop {
+                    scrollView.scrollsToTop = false
+                }
+                current = view.superview
+                depth += 1
+            }
+        }
+    }
+}
+#endif
