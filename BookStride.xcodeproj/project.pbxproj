@@ -113,6 +113,8 @@
 		A1000126 /* PDFKitReaderRepresentable.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000109 /* PDFKitReaderRepresentable.swift */; };
 		A1000127 /* EPUBReaderWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000110 /* EPUBReaderWebView.swift */; };
 		A1000128 /* BookReaderContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000111 /* BookReaderContainerView.swift */; };
+		A1000129 /* PDFiumBridge in Frameworks */ = {isa = PBXBuildFile; productRef = P1000002 /* PDFiumBridge */; };
+		A1000130 /* PDFiumReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000112 /* PDFiumReaderView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -241,6 +243,7 @@
 		B1000109 /* PDFKitReaderRepresentable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFKitReaderRepresentable.swift; sourceTree = "<group>"; };
 		B1000110 /* EPUBReaderWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBReaderWebView.swift; sourceTree = "<group>"; };
 		B1000111 /* BookReaderContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookReaderContainerView.swift; sourceTree = "<group>"; };
+		B1000112 /* PDFiumReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFiumReaderView.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -251,6 +254,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1000129 /* PDFiumBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -529,6 +533,7 @@
 				B1000109 /* PDFKitReaderRepresentable.swift */,
 				B1000110 /* EPUBReaderWebView.swift */,
 				B1000111 /* BookReaderContainerView.swift */,
+				B1000112 /* PDFiumReaderView.swift */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -552,6 +557,9 @@
 				K1000002 /* PBXTargetDependency */,
 			);
 			name = BookStride;
+			packageProductDependencies = (
+				P1000002 /* PDFiumBridge */,
+			);
 			productName = BookStride;
 			productReference = C1000001 /* BookStride.app */;
 			productType = "com.apple.product-type.application";
@@ -620,6 +628,9 @@
 				Base,
 			);
 			mainGroup = E1000001;
+			packageReferences = (
+				P1000001 /* XCLocalSwiftPackageReference "Packages/PDFium" */,
+			);
 			productRefGroup = E1000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -746,6 +757,7 @@
 				A1000126 /* PDFKitReaderRepresentable.swift in Sources */,
 				A1000127 /* EPUBReaderWebView.swift in Sources */,
 				A1000128 /* BookReaderContainerView.swift in Sources */,
+				A1000130 /* PDFiumReaderView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1194,6 +1206,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		P1000001 /* XCLocalSwiftPackageReference "Packages/PDFium" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/PDFium;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P1000002 /* PDFiumBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PDFiumBridge;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = I1000001 /* Project object */;
 }

@@ -1,0 +1,4 @@
+module PDFiumBridge {
+    header "PDFiumBridge.h"
+    export *
+}

@@ -65,9 +65,34 @@ enum PDFPageLayoutMode: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
+enum PDFRendererPreference: String, CaseIterable, Codable, Sendable, Identifiable {
+    case automatic
+    case applePDFKit
+    case pdfium
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .automatic: return "Auto"
+        case .applePDFKit: return "Apple PDFKit"
+        case .pdfium: return "PDFium (JP2)"
+        }
+    }
+
+    var shortDisplayName: String {
+        switch self {
+        case .automatic: return "Auto"
+        case .applePDFKit: return "PDFKit"
+        case .pdfium: return "PDFium"
+        }
+    }
+}
+
 enum ReaderPreferenceKeys {
     static let paperTheme = "BookStride_Reader_PaperTheme"
     static let pdfLayoutMode = "BookStride_Reader_PDFLayoutMode"
+    static let pdfRendererPreference = "BookStride_Reader_PDFRendererPreference"
     static let epubFontSize = "BookStride_Reader_EPUBFontSize"
     static let epubLineHeight = "BookStride_Reader_EPUBLineHeight"
     static let keepScreenAwake = "BookStride_Reader_KeepScreenAwake"
@@ -156,5 +181,42 @@ enum ReaderTrackingHelper {
         thresholdSeconds: TimeInterval = defaultInactivityThresholdSeconds
     ) -> Bool {
         now.timeIntervalSince(lastInteraction) >= thresholdSeconds
+    }
+
+    /// Scans raw PDF bytes in memory for `/JPXDecode` (JPEG 2000) stream markers.
+    static func pdfDataContainsJPEG2000(_ data: Data) -> Bool {
+        data.range(of: Data("/JPXDecode".utf8)) != nil
+    }
+
+    /// Streams a PDF file in small 256 KB chunks to check whether it uses `/JPXDecode` (JP2) streams.
+    static func pdfContainsJPEG2000Streams(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return false
+        }
+        defer { try? handle.close() }
+
+        let marker = Data("/JPXDecode".utf8)
+        let overlapCount = marker.count - 1
+        let chunkSize = 256 * 1024
+        var trailing = Data()
+
+        while true {
+            guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                break
+            }
+            var window = Data()
+            window.reserveCapacity(trailing.count + chunk.count)
+            window.append(trailing)
+            window.append(chunk)
+            if window.range(of: marker) != nil {
+                return true
+            }
+            if window.count >= overlapCount {
+                trailing = window.suffix(overlapCount)
+            } else {
+                trailing = window
+            }
+        }
+        return false
     }
 }

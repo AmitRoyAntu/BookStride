@@ -167,6 +167,7 @@ struct PDFKitReaderRepresentable: NSViewRepresentable {
         pdfView.autoScales = true
         pdfView.displaysPageBreaks = true
         pdfView.interpolationQuality = .high
+        pdfView.pageBreakMargins = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         context.coordinator.attach(to: pdfView)
 
         context.coordinator.configure(

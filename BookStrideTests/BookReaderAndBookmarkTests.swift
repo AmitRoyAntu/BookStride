@@ -8,6 +8,7 @@ public enum BookReaderAndBookmarkTests {
         testInactivityAutoPauseGuard()
         testEPUBChapterAndHTMLExtraction()
         testBookFileBookmarkServiceZeroCopyDiscoveryAndOpen()
+        testJPEG2000StreamDetection()
         print("✅ BookReaderAndBookmarkTests passed successfully.\n")
     }
 
@@ -221,6 +222,31 @@ public enum BookReaderAndBookmarkTests {
             assert(false, "Unexpected error type: \(error)")
         }
         assert(didThrowNotFound, "Missing file in linked folder should throw fileNotFoundInFolder")
+    }
+
+    private static func testJPEG2000StreamDetection() {
+        let jpxHeader = Data("%PDF-1.5\n1 0 obj\n<< /Subtype /Image /Filter /JPXDecode >>\nendobj\n".utf8)
+        let standardHeader = Data("%PDF-1.5\n1 0 obj\n<< /Subtype /Image /Filter /DCTDecode >>\nendobj\n".utf8)
+
+        assert(ReaderTrackingHelper.pdfDataContainsJPEG2000(jpxHeader))
+        assert(!ReaderTrackingHelper.pdfDataContainsJPEG2000(standardHeader))
+
+        let tempDir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Test streaming chunk boundary > 256 KB so overlap logic is exercised
+        let jpxFile = tempDir.appendingPathComponent("scanned_jp2.pdf")
+        var padded = Data(repeating: 0x20, count: (256 * 1024) - 4)
+        padded.append(Data("/JPXDecode".utf8))
+        try! padded.write(to: jpxFile)
+        assert(ReaderTrackingHelper.pdfContainsJPEG2000Streams(at: jpxFile), "Chunk overlap should detect /JPXDecode spanning 256KB boundary")
+
+        let dctFile = tempDir.appendingPathComponent("standard.pdf")
+        try! standardHeader.write(to: dctFile)
+        assert(!ReaderTrackingHelper.pdfContainsJPEG2000Streams(at: dctFile))
+
+        assert(PDFRendererPreference(rawValue: "automatic") == .automatic)
+        assert(PDFRendererPreference(rawValue: "pdfium") == .pdfium)
     }
 
     private static func buildStoredZipArchive(entries: [(name: String, content: Data)]) -> Data {

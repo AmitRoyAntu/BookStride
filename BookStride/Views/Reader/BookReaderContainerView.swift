@@ -17,6 +17,7 @@ public struct BookReaderContainerView: View {
 
     @AppStorage(ReaderPreferenceKeys.paperTheme) private var paperThemeRaw: String = ReaderPaperTheme.ivory.rawValue
     @AppStorage(ReaderPreferenceKeys.pdfLayoutMode) private var pdfLayoutRaw: String = PDFPageLayoutMode.singleSwipe.rawValue
+    @AppStorage(ReaderPreferenceKeys.pdfRendererPreference) private var pdfRendererRaw: String = PDFRendererPreference.automatic.rawValue
     @AppStorage(ReaderPreferenceKeys.epubFontSize) private var epubFontSize: Double = 19.0
     @AppStorage(ReaderPreferenceKeys.epubLineHeight) private var epubLineHeight: Double = 1.65
     @AppStorage(ReaderPreferenceKeys.keepScreenAwake) private var keepScreenAwake: Bool = true
@@ -24,6 +25,7 @@ public struct BookReaderContainerView: View {
     @State private var openedHandle: ScopedBookFileHandle?
     @State private var isLoadingFile: Bool = true
     @State private var loadErrorMessage: String?
+    @State private var detectedJPEG2000: Bool = false
 
     @State private var currentPageNumber: Int = 1
     @State private var scrubberPageValue: Double = 1
@@ -41,6 +43,9 @@ public struct BookReaderContainerView: View {
     @State private var isChromeVisible: Bool = true
     @State private var showingOutlineSheet: Bool = false
     @State private var showingDisplayPopover: Bool = false
+    @State private var showingGoToPagePopover: Bool = false
+    @State private var goToPageInput: String = ""
+    @State private var pdfZoomScale: CGFloat = 1.0
     @State private var showingRelinkImporter: Bool = false
     @State private var showingFolderLinkImporter: Bool = false
     @State private var showingOtherBookTimerAlert: Bool = false
@@ -62,6 +67,21 @@ public struct BookReaderContainerView: View {
 
     private var pdfLayoutMode: PDFPageLayoutMode {
         PDFPageLayoutMode(rawValue: pdfLayoutRaw) ?? .singleSwipe
+    }
+
+    private var pdfRendererPreference: PDFRendererPreference {
+        PDFRendererPreference(rawValue: pdfRendererRaw) ?? .automatic
+    }
+
+    private var shouldUsePDFium: Bool {
+        switch pdfRendererPreference {
+        case .automatic:
+            return detectedJPEG2000
+        case .applePDFKit:
+            return false
+        case .pdfium:
+            return true
+        }
     }
 
     private var activeFormat: BookSourceFormat {
@@ -139,6 +159,11 @@ public struct BookReaderContainerView: View {
         .preferredColorScheme(theme.isDark ? .dark : nil)
         #if os(macOS)
         .frame(minWidth: 920, idealWidth: 1120, minHeight: 680, idealHeight: 820)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress { press in
+            handleMacKeyPress(press)
+        }
         #endif
         .task {
             await prepareReaderSession()
@@ -169,6 +194,7 @@ public struct BookReaderContainerView: View {
                 epubChapters: epubChapters,
                 currentChapterIndex: currentChapterIndex,
                 currentPage: currentPageNumber,
+                isDarkTheme: theme.isDark,
                 onSelectPage: { page in
                     showingOutlineSheet = false
                     jumpToPage(page)
@@ -220,37 +246,49 @@ public struct BookReaderContainerView: View {
     private func readerDocumentCanvas(for handle: ScopedBookFileHandle) -> some View {
         switch handle.format {
         case .pdf:
-            ThemedPDFReaderView(
-                documentURL: handle.fileURL,
-                currentPage: $currentPageNumber,
-                navigationRequest: $navigationRequest,
-                layoutMode: pdfLayoutMode,
-                theme: theme,
-                onDocumentLoaded: { pageCount, outlineNodes in
-                    totalPDFPages = pageCount
-                    pdfOutline = outlineNodes
-                    if let resolved = ReaderTrackingHelper.resolvedTotalPages(
-                        existingTotal: book.totalPages,
-                        discoveredPDFPageCount: pageCount
-                    ), book.totalPages != resolved {
-                        book.totalPages = resolved
-                        book.updatedAt = Date()
-                        try? modelContext.save()
+            if shouldUsePDFium {
+                PDFiumReaderView(
+                    documentURL: handle.fileURL,
+                    currentPage: $currentPageNumber,
+                    navigationRequest: $navigationRequest,
+                    zoomScale: $pdfZoomScale,
+                    layoutMode: pdfLayoutMode,
+                    theme: theme,
+                    isChromeVisible: isChromeVisible,
+                    onDocumentLoaded: { pageCount, outlineNodes in
+                        handlePDFDocumentLoaded(pageCount: pageCount, outlineNodes: outlineNodes)
+                    },
+                    onUserInteraction: {
+                        registerUserActivity()
+                    },
+                    onToggleChrome: {
+                        withAnimation(BookStrideMotion.snappy) {
+                            isChromeVisible.toggle()
+                        }
                     }
-                    let clamped = min(max(1, currentPageNumber), max(1, pageCount))
-                    currentPageNumber = clamped
-                    scrubberPageValue = Double(clamped)
-                },
-                onUserInteraction: {
-                    registerUserActivity()
-                },
-                onToggleChrome: {
-                    withAnimation(BookStrideMotion.snappy) {
-                        isChromeVisible.toggle()
+                )
+                .ignoresSafeArea()
+            } else {
+                ThemedPDFReaderView(
+                    documentURL: handle.fileURL,
+                    currentPage: $currentPageNumber,
+                    navigationRequest: $navigationRequest,
+                    layoutMode: pdfLayoutMode,
+                    theme: theme,
+                    onDocumentLoaded: { pageCount, outlineNodes in
+                        handlePDFDocumentLoaded(pageCount: pageCount, outlineNodes: outlineNodes)
+                    },
+                    onUserInteraction: {
+                        registerUserActivity()
+                    },
+                    onToggleChrome: {
+                        withAnimation(BookStrideMotion.snappy) {
+                            isChromeVisible.toggle()
+                        }
                     }
-                }
-            )
-            .ignoresSafeArea()
+                )
+                .ignoresSafeArea()
+            }
         case .epub, .manual:
             EPUBReaderWebView(
                 chapterKey: "\(book.id.uuidString)_\(currentChapterIndex)",
@@ -486,9 +524,26 @@ public struct BookReaderContainerView: View {
 
                 HStack {
                     let displayPage = isScrubbing ? Int(scrubberPageValue.rounded()) : currentPageNumber
-                    Text("Page \(displayPage) of \(total)")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundColor(theme.isDark ? .white.opacity(0.85) : BookStrideTheme.deepCharcoal)
+                    Button {
+                        registerUserActivity()
+                        goToPageInput = "\(displayPage)"
+                        showingGoToPagePopover = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Page \(displayPage) of \(total)")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 10, weight: .semibold))
+                                .opacity(0.65)
+                        }
+                        .foregroundColor(theme.isDark ? .white.opacity(0.88) : BookStrideTheme.deepCharcoal)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to a specific page")
+                    .popover(isPresented: $showingGoToPagePopover, arrowEdge: .bottom) {
+                        goToPagePopover(totalPages: total)
+                    }
+
                     Spacer()
                     Text("\(Int((Double(displayPage) / Double(total) * 100).rounded()))% complete")
                         .font(.caption.monospacedDigit())
@@ -567,15 +622,18 @@ public struct BookReaderContainerView: View {
     // MARK: - Appearance Popover
 
     private var displaySettingsPopover: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let secondaryTextColor = theme.isDark ? Color.white.opacity(0.68) : BookStrideTheme.mutedSlate
+
+        return VStack(alignment: .leading, spacing: 16) {
             Text("Reader Appearance")
                 .font(.headline)
-                .foregroundColor(BookStrideTheme.deepCharcoal)
+                .foregroundColor(primaryTextColor)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Paper Theme")
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(BookStrideTheme.mutedSlate)
+                    .foregroundColor(secondaryTextColor)
 
                 HStack(spacing: 10) {
                     ForEach(ReaderPaperTheme.allCases) { option in
@@ -585,7 +643,8 @@ public struct BookReaderContainerView: View {
                             VStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(swatchColor(for: option))
-                                    .frame(width: 58, height: 38)
+                                    .frame(height: 36)
+                                    .frame(maxWidth: .infinity)
                                     .overlay(
                                         Image(systemName: option.iconName)
                                             .font(.caption)
@@ -593,12 +652,18 @@ public struct BookReaderContainerView: View {
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(theme == option ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight, lineWidth: theme == option ? 2.5 : 1)
+                                            .stroke(
+                                                theme == option ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight,
+                                                lineWidth: theme == option ? 2.5 : 1
+                                            )
                                     )
                                 Text(option.displayName)
                                     .font(.caption2.weight(theme == option ? .semibold : .regular))
-                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                                    .foregroundColor(primaryTextColor)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                             }
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
                     }
@@ -609,7 +674,7 @@ public struct BookReaderContainerView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("PDF Page Navigation")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(BookStrideTheme.mutedSlate)
+                        .foregroundColor(secondaryTextColor)
 
                     Picker("Layout", selection: $pdfLayoutRaw) {
                         ForEach(PDFPageLayoutMode.allCases) { mode in
@@ -617,17 +682,86 @@ public struct BookReaderContainerView: View {
                                 .tag(mode.rawValue)
                         }
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity)
+
+                    if shouldUsePDFium {
+                        HStack(spacing: 10) {
+                            Text("Page Zoom")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(secondaryTextColor)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Button {
+                                    adjustPDFZoom(by: -0.2)
+                                } label: {
+                                    Image(systemName: "minus.magnifyingglass")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 28, height: 24)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(pdfZoomScale <= 1.01)
+
+                                Button {
+                                    withAnimation(BookStrideMotion.snappy) {
+                                        pdfZoomScale = 1.0
+                                    }
+                                    registerUserActivity()
+                                } label: {
+                                    Text("\(Int((pdfZoomScale * 100).rounded()))%")
+                                        .font(.caption.monospacedDigit().weight(.medium))
+                                        .frame(minWidth: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundColor(primaryTextColor)
+                                .help("Reset Zoom (100%)")
+
+                                Button {
+                                    adjustPDFZoom(by: 0.2)
+                                } label: {
+                                    Image(systemName: "plus.magnifyingglass")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 28, height: 24)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(pdfZoomScale >= 2.55)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+
+                    Text("PDF Rendering Engine")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(secondaryTextColor)
+                        .padding(.top, 4)
+
+                    Picker("Engine", selection: $pdfRendererRaw) {
+                        ForEach(PDFRendererPreference.allCases) { option in
+                            Text(option.shortDisplayName).tag(option.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity)
+
+                    if detectedJPEG2000 && pdfRendererPreference == .automatic {
+                        Label("Using PDFium automatically for scanned JP2 pages", systemImage: "checkmark.seal.fill")
+                            .font(.caption2)
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("Font Size")
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(BookStrideTheme.mutedSlate)
+                            .foregroundColor(secondaryTextColor)
                         Spacer()
                         Text("\(Int(epubFontSize)) pt")
                             .font(.caption.monospacedDigit())
+                            .foregroundColor(primaryTextColor)
                         Stepper("", value: $epubFontSize, in: 14...32, step: 1)
                             .labelsHidden()
                     }
@@ -635,10 +769,11 @@ public struct BookReaderContainerView: View {
                     HStack {
                         Text("Line Spacing")
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(BookStrideTheme.mutedSlate)
+                            .foregroundColor(secondaryTextColor)
                         Spacer()
                         Text(String(format: "%.2fx", epubLineHeight))
                             .font(.caption.monospacedDigit())
+                            .foregroundColor(primaryTextColor)
                         Stepper("", value: $epubLineHeight, in: 1.25...2.2, step: 0.1)
                             .labelsHidden()
                     }
@@ -650,12 +785,117 @@ public struct BookReaderContainerView: View {
             Toggle(isOn: $keepScreenAwake) {
                 Label("Keep Screen Awake", systemImage: "sun.max")
                     .font(.subheadline)
+                    .foregroundColor(primaryTextColor)
             }
             .tint(BookStrideTheme.forestGreen)
         }
         .padding(18)
-        .frame(width: 280)
+        .frame(width: 344, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
+
+    private func goToPagePopover(totalPages: Int) -> some View {
+        let primaryTextColor = theme.isDark ? Color.white : BookStrideTheme.deepCharcoal
+        let parsedPage = Int(goToPageInput.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Jump to Page")
+                .font(.headline)
+                .foregroundColor(primaryTextColor)
+
+            HStack(spacing: 8) {
+                TextField("1–\(totalPages)", text: $goToPageInput)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 110)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .onSubmit {
+                        if let page = parsedPage {
+                            showingGoToPagePopover = false
+                            jumpToPage(page)
+                        }
+                    }
+
+                Button("Go") {
+                    if let page = parsedPage {
+                        showingGoToPagePopover = false
+                        jumpToPage(page)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(BookStrideTheme.forestGreen)
+                .disabled(parsedPage == nil)
+            }
+
+            Text("Enter a page between 1 and \(totalPages).")
+                .font(.caption2)
+                .foregroundColor(theme.isDark ? Color.white.opacity(0.65) : BookStrideTheme.mutedSlate)
+        }
+        .padding(14)
+        .frame(width: 220, alignment: .leading)
+    }
+
+    private func adjustPDFZoom(by delta: CGFloat) {
+        registerUserActivity()
+        withAnimation(BookStrideMotion.snappy) {
+            pdfZoomScale = min(2.6, max(1.0, ((pdfZoomScale + delta) * 10).rounded() / 10))
+        }
+    }
+
+    #if os(macOS)
+    private func handleMacKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard !showingOutlineSheet && !showingDisplayPopover && !showingGoToPagePopover && !isLoadingFile else {
+            return .ignored
+        }
+
+        if press.key == .leftArrow || press.key == .pageUp {
+            if activeFormat == .pdf, currentPageNumber > 1 {
+                jumpToPage(currentPageNumber - 1)
+                return .handled
+            } else if activeFormat == .epub, currentChapterIndex > 0 {
+                openEPUBChapter(at: currentChapterIndex - 1)
+                return .handled
+            }
+        } else if press.key == .rightArrow || press.key == .pageDown || press.key == .space {
+            let maxPage = effectiveTotalPages ?? currentPageNumber
+            if activeFormat == .pdf, currentPageNumber < maxPage {
+                jumpToPage(currentPageNumber + 1)
+                return .handled
+            } else if activeFormat == .epub, currentChapterIndex < epubChapters.count - 1 {
+                openEPUBChapter(at: currentChapterIndex + 1)
+                return .handled
+            }
+        } else if press.key == .escape {
+            if !isChromeVisible {
+                withAnimation(BookStrideMotion.snappy) {
+                    isChromeVisible = true
+                }
+                return .handled
+            } else if shouldUsePDFium && pdfZoomScale > 1.02 {
+                withAnimation(BookStrideMotion.snappy) {
+                    pdfZoomScale = 1.0
+                }
+                return .handled
+            }
+        } else if activeFormat == .pdf && shouldUsePDFium {
+            if press.characters == "=" || press.characters == "+" {
+                adjustPDFZoom(by: 0.2)
+                return .handled
+            } else if press.characters == "-" {
+                adjustPDFZoom(by: -0.2)
+                return .handled
+            } else if press.characters == "0" {
+                withAnimation(BookStrideMotion.snappy) {
+                    pdfZoomScale = 1.0
+                }
+                return .handled
+            }
+        }
+
+        return .ignored
+    }
+    #endif
 
     private func swatchColor(for option: ReaderPaperTheme) -> Color {
         switch option {
@@ -755,7 +995,13 @@ public struct BookReaderContainerView: View {
             )
             self.openedHandle = handle
 
-            if handle.format == .epub {
+            if handle.format == .pdf {
+                let fileURL = handle.fileURL
+                let hasJP2 = await Task.detached(priority: .userInitiated) {
+                    ReaderTrackingHelper.pdfContainsJPEG2000Streams(at: fileURL)
+                }.value
+                self.detectedJPEG2000 = hasJP2
+            } else if handle.format == .epub {
                 let fileURL = handle.fileURL
                 let archiveData = try await Task.detached(priority: .userInitiated) {
                     try BookFileBookmarkService.coordinatedReadFileData(from: fileURL)
@@ -781,6 +1027,22 @@ public struct BookReaderContainerView: View {
             loadErrorMessage = error.localizedDescription
             isLoadingFile = false
         }
+    }
+
+    private func handlePDFDocumentLoaded(pageCount: Int, outlineNodes: [PDFOutlineNode]) {
+        totalPDFPages = pageCount
+        pdfOutline = outlineNodes
+        if let resolved = ReaderTrackingHelper.resolvedTotalPages(
+            existingTotal: book.totalPages,
+            discoveredPDFPageCount: pageCount
+        ), book.totalPages != resolved {
+            book.totalPages = resolved
+            book.updatedAt = Date()
+            try? modelContext.save()
+        }
+        let clamped = min(max(1, currentPageNumber), max(1, pageCount))
+        currentPageNumber = clamped
+        scrubberPageValue = Double(clamped)
     }
 
     private func startOrAttachReadingTimer() {
@@ -1051,11 +1313,20 @@ private struct ReaderNavigationDrawerView: View {
     let epubChapters: [EPUBChapterItem]
     let currentChapterIndex: Int
     let currentPage: Int
+    let isDarkTheme: Bool
     let onSelectPage: (Int) -> Void
     let onSelectEPUBChapter: (Int) -> Void
     let onToggleBookmark: (Int) -> Void
 
     @State private var selectedSegment: Int = 0
+
+    private var primaryTextColor: Color {
+        isDarkTheme ? .white : BookStrideTheme.deepCharcoal
+    }
+
+    private var secondaryTextColor: Color {
+        isDarkTheme ? .white.opacity(0.68) : BookStrideTheme.mutedSlate
+    }
 
     var body: some View {
         NavigationStack {
@@ -1107,7 +1378,7 @@ private struct ReaderNavigationDrawerView: View {
                         } label: {
                             HStack {
                                 Text(chapter.title)
-                                    .foregroundColor(index == currentChapterIndex ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                                    .foregroundColor(index == currentChapterIndex ? BookStrideTheme.forestGreen : primaryTextColor)
                                     .fontWeight(index == currentChapterIndex ? .semibold : .regular)
                                 Spacer()
                                 if index == currentChapterIndex {
@@ -1134,13 +1405,13 @@ private struct ReaderNavigationDrawerView: View {
                     } label: {
                         HStack {
                             Text(node.title)
-                                .foregroundColor(node.pageNumber == currentPage ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                                .foregroundColor(node.pageNumber == currentPage ? BookStrideTheme.forestGreen : primaryTextColor)
                                 .fontWeight(node.depth == 0 ? .semibold : .regular)
                                 .padding(.leading, CGFloat(node.depth * 14))
                             Spacer()
                             Text("p. \(node.pageNumber)")
                                 .font(.caption.monospacedDigit())
-                                .foregroundColor(BookStrideTheme.mutedSlate)
+                                .foregroundColor(secondaryTextColor)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1170,7 +1441,7 @@ private struct ReaderNavigationDrawerView: View {
                                     .foregroundColor(BookStrideTheme.streakAmber)
                                 Text("Page \(page)")
                                     .font(.body.monospacedDigit().weight(.medium))
-                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                                    .foregroundColor(primaryTextColor)
                                 Spacer()
                                 if page == currentPage {
                                     Text("Current")
@@ -1201,10 +1472,10 @@ private struct ReaderNavigationDrawerView: View {
                 .foregroundColor(BookStrideTheme.mutedSlate.opacity(0.6))
             Text(title)
                 .font(.headline)
-                .foregroundColor(BookStrideTheme.deepCharcoal)
+                .foregroundColor(primaryTextColor)
             Text(subtitle)
                 .font(.subheadline)
-                .foregroundColor(BookStrideTheme.mutedSlate)
+                .foregroundColor(secondaryTextColor)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
             Spacer()
