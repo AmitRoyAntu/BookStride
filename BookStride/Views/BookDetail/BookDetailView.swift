@@ -313,15 +313,7 @@ public struct BookDetailView: View {
         } message: {
             Text(markdownExportMessage ?? "")
         }
-        #if os(iOS)
-        .fullScreenCover(isPresented: $showingBookReader) {
-            BookReaderContainerView(book: book)
-        }
-        #else
-        .sheet(isPresented: $showingBookReader) {
-            BookReaderContainerView(book: book)
-        }
-        #endif
+        .presentBookReader(isPresented: $showingBookReader, book: book)
         .fileImporter(
             isPresented: $showingFileLinkPicker,
             allowedContentTypes: [.pdf, .epub],

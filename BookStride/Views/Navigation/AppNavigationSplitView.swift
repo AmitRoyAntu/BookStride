@@ -46,6 +46,7 @@ public struct AppNavigationSplitView: View {
     @AppStorage("BookStride_isSidebarCollapsed") private var isSidebarCollapsed: Bool = false
     @ObservedObject private var timerService = ReadingTimerService.shared
     @ObservedObject private var themeManager = StudioThemeManager.shared
+    @ObservedObject private var readerCoordinator = ReaderPresentationCoordinator.shared
     
     @State private var selectedSection: NavigationSection = .today
     @State private var hoveredSection: NavigationSection? = nil
@@ -64,28 +65,47 @@ public struct AppNavigationSplitView: View {
     }
     
     public var body: some View {
-        Group {
-            if useCompactTabLayout {
-                compactTabView
-            } else {
-                collapsibleSidebarLayout
+        ZStack {
+            Group {
+                if useCompactTabLayout {
+                    compactTabView
+                } else {
+                    collapsibleSidebarLayout
+                }
             }
-        }
-        .tint(BookStrideTheme.forestGreen)
-        .preferredColorScheme(themeManager.appearanceMode.colorScheme)
-        .environment(\.bookStrideStudioTheme, themeManager.currentTheme)
-        .animation(.easeInOut(duration: 0.25), value: themeManager.currentTheme)
-        .animation(.easeInOut(duration: 0.25), value: themeManager.appearanceMode)
-        .onChange(of: timerService.shouldOpenTimerModal) { _, shouldOpen in
-            if shouldOpen {
-                selectedSection = .today
+            .tint(BookStrideTheme.forestGreen)
+            .preferredColorScheme(themeManager.appearanceMode.colorScheme)
+            .environment(\.bookStrideStudioTheme, themeManager.currentTheme)
+            .animation(.easeInOut(duration: 0.25), value: themeManager.currentTheme)
+            .animation(.easeInOut(duration: 0.25), value: themeManager.appearanceMode)
+            .onChange(of: timerService.shouldOpenTimerModal) { _, shouldOpen in
+                if shouldOpen {
+                    selectedSection = .today
+                }
             }
-        }
-        .onChange(of: timerService.shouldTriggerBookPicker) { _, shouldTrigger in
-            if shouldTrigger {
-                selectedSection = .today
+            .onChange(of: timerService.shouldTriggerBookPicker) { _, shouldTrigger in
+                if shouldTrigger {
+                    selectedSection = .today
+                }
             }
+            #if os(macOS)
+            .allowsHitTesting(readerCoordinator.activeBook == nil)
+            .accessibilityHidden(readerCoordinator.activeBook != nil)
+            #endif
+
+            #if os(macOS)
+            if let readerBook = readerCoordinator.activeBook {
+                BookReaderContainerView(book: readerBook)
+                    .id(readerBook.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(200)
+            }
+            #endif
         }
+        #if os(macOS)
+        .toolbar(readerCoordinator.activeBook == nil ? .visible : .hidden, for: .windowToolbar)
+        #endif
     }
     
     // MARK: - Regular Width: Collapsible Sidebar + Detail

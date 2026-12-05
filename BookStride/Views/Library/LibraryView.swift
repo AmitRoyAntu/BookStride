@@ -351,15 +351,7 @@ public struct LibraryView: View {
         .sheet(item: $importedMetadataToReview) { metadata in
             ImportBookReviewSheet(metadata: metadata)
         }
-        #if os(iOS)
-        .fullScreenCover(item: $bookForReader) { book in
-            BookReaderContainerView(book: book)
-        }
-        #else
-        .sheet(item: $bookForReader) { book in
-            BookReaderContainerView(book: book)
-        }
-        #endif
+        .presentBookReader(item: $bookForReader)
         .sheet(item: $bookForProgressUpdate) { book in
             UpdateProgressSheet(book: book)
         }

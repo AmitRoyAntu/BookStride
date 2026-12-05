@@ -19,7 +19,7 @@ private final class PDFiumDocumentHandle: @unchecked Sendable {
     private(set) var outlineNodes: [PDFOutlineNode] = []
 
     #if os(macOS)
-    static let defaultMaxPixelDimension = 2200
+    static let defaultMaxPixelDimension = 2400
     #else
     static let defaultMaxPixelDimension = 1800
     #endif
@@ -271,6 +271,7 @@ struct PDFiumReaderView: View {
     @State private var scrolledPageID: Int?
     @State private var didInitialScroll: Bool = false
     @State private var activeLiveTextSelection: (page: Int, text: String)? = nil
+    @GestureState private var verticalPinchScale: CGFloat = 1.0
 
     private func processingOptions(highRes: Bool = false) -> PDFScanProcessingOptions {
         PDFScanProcessingOptions(
@@ -509,15 +510,16 @@ struct PDFiumReaderView: View {
     private func verticalContinuousReader(geo: GeometryProxy, scrollProxy: ScrollViewProxy) -> some View {
         let baseWidth: CGFloat = {
             #if os(macOS)
-            return max(320, min(geo.size.width - 56, 740))
+            return max(440, min(geo.size.width - 72, 1020))
             #else
             return max(260, min(geo.size.width - 24, 860))
             #endif
         }()
-        let zoomedWidth = min(max(geo.size.width - 20, baseWidth), baseWidth * zoomScale)
+        let liveZoom = min(2.8, max(1.0, zoomScale * verticalPinchScale))
+        let zoomedWidth = baseWidth * liveZoom
         let baseOptions = processingOptions(highRes: false)
 
-        ScrollView(.vertical) {
+        ScrollView(liveZoom > 1.02 ? [.vertical, .horizontal] : .vertical) {
             LazyVStack(spacing: 16) {
                 ForEach(1...model.pageCount, id: \.self) { pageNumber in
                     let ratio = model.effectiveAspectRatio(forPage: pageNumber, trimMargins: trimScanMargins)
@@ -553,13 +555,28 @@ struct PDFiumReaderView: View {
                 }
             }
             .scrollTargetLayout()
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: geo.size.width)
             .padding(.top, isChromeVisible ? 70 : 22)
             .padding(.bottom, isChromeVisible ? 98 : 26)
             .animation(BookStrideMotion.snappy, value: isChromeVisible)
         }
         .scrollDisabled(isMarkupMode)
         .scrollPosition(id: $scrolledPageID)
+        #if os(macOS)
+        .simultaneousGesture(
+            MagnifyGesture()
+                .updating($verticalPinchScale) { value, state, _ in
+                    state = value.magnification
+                }
+                .onEnded { value in
+                    let updated = min(2.6, max(1.0, ((zoomScale * value.magnification) * 10).rounded() / 10))
+                    withAnimation(BookStrideMotion.snappy) {
+                        zoomScale = updated < 1.06 ? 1.0 : updated
+                    }
+                    onUserInteraction()
+                }
+        )
+        #endif
         .onAppear {
             anchorInitialPageIfNeeded(scrollProxy: scrollProxy, useTwoPageSpread: false)
         }

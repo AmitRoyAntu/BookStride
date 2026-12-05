@@ -262,6 +262,7 @@ final class PDFKitCoordinator: NSObject {
     private var currentUseTwoPageSpread: Bool?
     private var lastAppliedTheme: ReaderPaperTheme?
     private var hasAppliedInitialFitScale = false
+    private var lastFittedBoundsWidth: CGFloat = 0
     private var lastHandledJumpNonce: UUID?
     private var isApplyingProgrammaticNavigation = false
     private var pendingAnchorPageIndex: Int?
@@ -359,9 +360,12 @@ final class PDFKitCoordinator: NSObject {
             anchorRetryCount = 0
         }
 
-        if !hasAppliedInitialFitScale && pdfView.bounds.width > 10 && pdfView.bounds.height > 10 {
-            hasAppliedInitialFitScale = true
-            pdfView.autoScales = true
+        if pdfView.bounds.width > 10 && pdfView.bounds.height > 10 {
+            if !hasAppliedInitialFitScale || abs(pdfView.bounds.width - lastFittedBoundsWidth) > 24 {
+                hasAppliedInitialFitScale = true
+                lastFittedBoundsWidth = pdfView.bounds.width
+                pdfView.autoScales = true
+            }
         }
 
         if pendingAnchorPageIndex != nil {

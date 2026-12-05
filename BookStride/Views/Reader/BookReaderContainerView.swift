@@ -4,7 +4,59 @@ import Combine
 import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
+
+@MainActor
+public final class ReaderPresentationCoordinator: ObservableObject {
+    public static let shared = ReaderPresentationCoordinator()
+    @Published public var activeBook: Book?
+
+    private init() {}
+
+    public func open(_ book: Book) {
+        activeBook = book
+    }
+
+    public func close() {
+        activeBook = nil
+    }
+}
+
+public extension View {
+    @ViewBuilder
+    func presentBookReader(item bookBinding: Binding<Book?>) -> some View {
+        #if os(iOS)
+        self.fullScreenCover(item: bookBinding) { book in
+            BookReaderContainerView(book: book)
+        }
+        #else
+        self.onChange(of: bookBinding.wrappedValue?.id) { _, _ in
+            if let target = bookBinding.wrappedValue {
+                ReaderPresentationCoordinator.shared.open(target)
+                bookBinding.wrappedValue = nil
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    func presentBookReader(isPresented: Binding<Bool>, book: Book) -> some View {
+        #if os(iOS)
+        self.fullScreenCover(isPresented: isPresented) {
+            BookReaderContainerView(book: book)
+        }
+        #else
+        self.onChange(of: isPresented.wrappedValue) { _, shouldOpen in
+            if shouldOpen {
+                ReaderPresentationCoordinator.shared.open(book)
+                isPresented.wrappedValue = false
+            }
+        }
+        #endif
+    }
+}
 
 public struct BookReaderContainerView: View {
     @Environment(\.dismiss) private var dismiss
@@ -75,6 +127,10 @@ public struct BookReaderContainerView: View {
     @State private var isAutoPausedForInactivity: Bool = false
     @State private var lastInteractionDate: Date = Date()
     @State private var sessionClosedAlready: Bool = false
+    #if os(macOS)
+    @State private var isMacFullScreen: Bool = false
+    @FocusState private var isMacReaderFocused: Bool
+    #endif
 
     private let inactivityCheckTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
@@ -196,11 +252,31 @@ public struct BookReaderContainerView: View {
         }
         .preferredColorScheme(theme.isDark ? .dark : nil)
         #if os(macOS)
-        .frame(minWidth: 920, idealWidth: 1120, minHeight: 680, idealHeight: 820)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .focusable()
+        .focused($isMacReaderFocused)
         .focusEffectDisabled()
         .onKeyPress { press in
             handleMacKeyPress(press)
+        }
+        .onAppear {
+            syncMacFullScreenState()
+            DispatchQueue.main.async {
+                isMacReaderFocused = true
+            }
+        }
+        .onChange(of: hasActiveOverlayOrPopover) { _, hasOverlay in
+            if !hasOverlay {
+                DispatchQueue.main.async {
+                    isMacReaderFocused = true
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+            syncMacFullScreenState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            syncMacFullScreenState()
         }
         #endif
         .task {
@@ -602,12 +678,17 @@ public struct BookReaderContainerView: View {
             .accessibilityLabel("Reader Settings")
 
             #if os(macOS)
+            if activeFormat == .pdf && shouldUsePDFium {
+                macZoomToolbarCluster
+            }
+
             Button {
+                registerUserActivity()
                 withAnimation(BookStrideMotion.snappy) {
                     isChromeVisible = false
                 }
             } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                Image(systemName: "eye.slash")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
                     .frame(width: 34, height: 34)
@@ -615,7 +696,21 @@ public struct BookReaderContainerView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
-            .help("Hide Reader Toolbars")
+            .help("Hide Toolbars (H)")
+
+            Button {
+                registerUserActivity()
+                toggleMacFullScreen()
+            } label: {
+                Image(systemName: isMacFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(isMacFullScreen ? BookStrideTheme.forestGreen : (theme.isDark ? .white : BookStrideTheme.deepCharcoal))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .help(isMacFullScreen ? "Exit Full Screen (F)" : "Enter Full Screen (F)")
             #endif
         }
         .padding(.horizontal, 16)
@@ -757,6 +852,21 @@ public struct BookReaderContainerView: View {
             HStack {
                 Spacer()
                 HStack(spacing: 10) {
+                    #if os(macOS)
+                    Button {
+                        finishAndClose()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Exit Reader")
+                    .accessibilityLabel("Exit Reader")
+
+                    Divider().frame(height: 12)
+                    #endif
+
                     ReaderCollapsedHUDTimerText(
                         bookId: book.id,
                         isUntimedReadingMode: isUntimedReadingMode
@@ -765,6 +875,20 @@ public struct BookReaderContainerView: View {
                     Text("p. \(currentPageNumber)")
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(BookStrideTheme.mutedSlate)
+
+                    #if os(macOS)
+                    Button {
+                        registerUserActivity()
+                        toggleMacFullScreen()
+                    } label: {
+                        Image(systemName: isMacFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(isMacFullScreen ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isMacFullScreen ? "Exit Full Screen (F)" : "Enter Full Screen (F)")
+                    .accessibilityLabel(isMacFullScreen ? "Exit Full Screen" : "Enter Full Screen")
+                    #endif
 
                     Button {
                         withAnimation(BookStrideMotion.snappy) {
@@ -776,6 +900,7 @@ public struct BookReaderContainerView: View {
                             .foregroundColor(BookStrideTheme.forestGreen)
                     }
                     .buttonStyle(.plain)
+                    .help("Show Reader Controls (H)")
                     .accessibilityLabel("Show Reader Controls")
                 }
                 .padding(.horizontal, 12)
@@ -1075,23 +1200,104 @@ public struct BookReaderContainerView: View {
     }
 
     #if os(macOS)
+    private var macZoomToolbarCluster: some View {
+        HStack(spacing: 2) {
+            Button {
+                adjustPDFZoom(by: -0.2)
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .disabled(pdfZoomScale <= 1.01)
+            .help("Zoom Out (-)")
+
+            Button {
+                registerUserActivity()
+                withAnimation(BookStrideMotion.snappy) {
+                    pdfZoomScale = 1.0
+                }
+            } label: {
+                Text("\(Int((pdfZoomScale * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(minWidth: 38)
+                    .frame(height: 28)
+            }
+            .buttonStyle(.plain)
+            .help("Reset Zoom (0)")
+
+            Button {
+                adjustPDFZoom(by: 0.2)
+            } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .disabled(pdfZoomScale >= 2.55)
+            .help("Zoom In (+)")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial)
+        .clipShape(Capsule())
+    }
+
+    private func macTargetWindow() -> NSWindow? {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible)
+    }
+
+    private func syncMacFullScreenState() {
+        isMacFullScreen = macTargetWindow()?.styleMask.contains(.fullScreen) == true
+    }
+
+    private func toggleMacFullScreen() {
+        guard let win = macTargetWindow() else { return }
+        win.toggleFullScreen(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            syncMacFullScreenState()
+        }
+    }
+
+    private func stepPDFPageFromKeyboard(delta: Int) {
+        let maxPage = max(1, effectiveTotalPages ?? currentPageNumber)
+        if pdfLayoutMode == .singleSwipe && landscapeSpreadEnabled {
+            let spreads = ReaderTrackingHelper.pdfTwoPageSpreads(pageCount: maxPage)
+            let rep = ReaderTrackingHelper.pdfSpreadRepresentativePage(forPage: currentPageNumber, pageCount: maxPage)
+            let idx = spreads.firstIndex(where: { $0.first == rep }) ?? 0
+            let nextIdx = min(max(0, idx + delta), max(0, spreads.count - 1))
+            let target = spreads[nextIdx][0]
+            if target != currentPageNumber {
+                jumpToPage(target)
+            }
+        } else {
+            let target = min(max(1, currentPageNumber + delta), maxPage)
+            if target != currentPageNumber {
+                jumpToPage(target)
+            }
+        }
+    }
+
     private func handleMacKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard !hasActiveOverlayOrPopover && !isLoadingFile else {
             return .ignored
         }
 
         if press.key == .leftArrow || press.key == .pageUp {
-            if activeFormat == .pdf, currentPageNumber > 1 {
-                jumpToPage(currentPageNumber - 1)
+            if activeFormat == .pdf {
+                stepPDFPageFromKeyboard(delta: -1)
                 return .handled
             } else if activeFormat == .epub, currentChapterIndex > 0 {
                 openEPUBChapter(at: currentChapterIndex - 1)
                 return .handled
             }
         } else if press.key == .rightArrow || press.key == .pageDown || press.key == .space {
-            let maxPage = effectiveTotalPages ?? currentPageNumber
-            if activeFormat == .pdf, currentPageNumber < maxPage {
-                jumpToPage(currentPageNumber + 1)
+            if activeFormat == .pdf {
+                stepPDFPageFromKeyboard(delta: 1)
                 return .handled
             } else if activeFormat == .epub, currentChapterIndex < epubChapters.count - 1 {
                 openEPUBChapter(at: currentChapterIndex + 1)
@@ -1108,7 +1314,22 @@ public struct BookReaderContainerView: View {
                     pdfZoomScale = 1.0
                 }
                 return .handled
+            } else if isMacFullScreen {
+                toggleMacFullScreen()
+                return .handled
+            } else {
+                finishAndClose()
+                return .handled
             }
+        } else if press.characters.lowercased() == "f" {
+            toggleMacFullScreen()
+            return .handled
+        } else if press.characters.lowercased() == "h" {
+            registerUserActivity()
+            withAnimation(BookStrideMotion.snappy) {
+                isChromeVisible.toggle()
+            }
+            return .handled
         } else if activeFormat == .pdf && shouldUsePDFium {
             if press.characters == "=" || press.characters == "+" {
                 adjustPDFZoom(by: 0.2)
@@ -1438,6 +1659,7 @@ public struct BookReaderContainerView: View {
 
     private func finishAndClose() {
         persistAndFinalizeSessionIfNeeded()
+        ReaderPresentationCoordinator.shared.close()
         dismiss()
     }
 
