@@ -23,6 +23,7 @@ swiftc -module-cache-path /tmp/clang-cache \
   BookStride/Services/BookImportService.swift \
   BookStride/Services/BookFileBookmarkService.swift \
   BookStride/Services/ReaderPreferences.swift \
+  BookStride/Services/PDFScanImageProcessor.swift \
   BookStride/Services/ReadingActivityAttributes.swift \
   BookStride/Services/ReadingLiveActivityManager.swift \
   BookStride/Services/BookStrideEntities.swift \

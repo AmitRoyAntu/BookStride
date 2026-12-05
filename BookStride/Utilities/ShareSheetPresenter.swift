@@ -173,9 +173,10 @@ public struct ActivityViewSheet: UIViewControllerRepresentable {
             applicationActivities: applicationActivities
         )
         
-        if let popover = controller.popoverPresentationController {
-            if let windowScene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene ?? UIApplication.shared.connectedScenes.first as? UIWindowScene,
-               let rootVC = windowScene.windows.first?.rootViewController {
+        if let popover = controller.popoverPresentationController, popover.sourceView == nil {
+            if let windowScene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
+               let keyWindow = windowScene.windows.first(where: \.isKeyWindow) ?? windowScene.windows.first,
+               let rootVC = keyWindow.rootViewController {
                 popover.sourceView = rootVC.view
                 let bounds = rootVC.view.bounds
                 popover.sourceRect = CGRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)

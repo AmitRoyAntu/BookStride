@@ -85,6 +85,9 @@ struct ZoomablePDFPageContainer: UIViewRepresentable {
         scrollView.highlightBoxPanGesture = boxPan
 
         context.coordinator.scrollView = scrollView
+        context.coordinator.isMarkupMode = isMarkupMode
+        context.coordinator.activeTool = activeTool
+        context.coordinator.activeColor = activeColor
         scrollView.update(
             pageKey: pageKey,
             payloads: payloads,
@@ -405,17 +408,23 @@ final class ZoomablePDFScrollView: UIScrollView {
     private(set) var currentPageKey: String = ""
     private(set) var currentPayloads: [PDFPageRenderPayload] = []
     private var currentTheme: ReaderPaperTheme = .ivory
+    private var currentIsMarkupMode: Bool = false
+    private var currentActiveTool: ReaderMarkupTool = .highlighter
+    private var currentActiveColor: ReaderMarkupColor = .sunbeam
+    private var currentPencilOnlyDrawing: Bool = false
     private var lastLayoutBounds: CGSize = .zero
 
     private var pageCardViews: [UIView] = []
     private var pageImageViews: [UIImageView] = []
     private var highlightLayersContainerViews: [UIView] = []
-    private var canvasViews: [PKCanvasView] = []
+    private var drawingImageViews: [UIImageView] = []
+    private var canvasViews: [PKCanvasView?] = []
     private var loadedDrawingHashes: [Int?] = []
     private var lastAppliedCardWidths: [CGFloat] = []
+    private var sceneActivateObserver: NSObjectProtocol?
 
     #if canImport(VisionKit)
-    private var liveTextInteractions: [ImageAnalysisInteraction] = []
+    private var liveTextInteractions: [ImageAnalysisInteraction?] = []
     private var analyzedPageSignatures: [String] = []
     private var liveTextTasks: [Int: Task<Void, Never>] = [:]
     #endif
@@ -444,9 +453,65 @@ final class ZoomablePDFScrollView: UIScrollView {
     }
 
     deinit {
+        if let sceneActivateObserver {
+            NotificationCenter.default.removeObserver(sceneActivateObserver)
+        }
         #if canImport(VisionKit)
         liveTextTasks.values.forEach { $0.cancel() }
         #endif
+    }
+
+    private var canAttachInitialWindowInteractions: Bool {
+        guard let scene = window?.windowScene else { return false }
+        return scene.activationState == .foregroundActive
+    }
+
+    private var wantsInteractiveCanvas: Bool {
+        currentIsMarkupMode && (currentActiveTool == .pen || currentActiveTool == .highlighter || currentActiveTool == .eraser)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        clearSceneActivateObserver()
+        if newWindow == nil {
+            tearDownWindowInteractions()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { return }
+
+        if window.windowScene?.activationState == .foregroundActive {
+            clearSceneActivateObserver()
+            syncWindowAttachedInteractions()
+        } else {
+            observeSceneActivationIfNeeded()
+        }
+    }
+
+    private func clearSceneActivateObserver() {
+        if let sceneActivateObserver {
+            NotificationCenter.default.removeObserver(sceneActivateObserver)
+            self.sceneActivateObserver = nil
+        }
+    }
+
+    private func observeSceneActivationIfNeeded() {
+        guard sceneActivateObserver == nil, let scene = window?.windowScene else { return }
+        // Defer attaching PencilKit / VisionKit handlers until the UIWindowScene finishes
+        // becoming active so UIKit does not bind against ForegroundInactive.
+        sceneActivateObserver = NotificationCenter.default.addObserver(
+            forName: UIScene.didActivateNotification,
+            object: scene,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.clearSceneActivateObserver()
+                self.syncWindowAttachedInteractions()
+            }
+        }
     }
 
     func update(
@@ -468,8 +533,12 @@ final class ZoomablePDFScrollView: UIScrollView {
         currentPageKey = pageKey
         currentPayloads = payloads
         currentTheme = theme
+        currentIsMarkupMode = isMarkupMode
+        currentActiveTool = activeTool
+        currentActiveColor = activeColor
+        currentPencilOnlyDrawing = pencilOnlyDrawing
 
-        ensureCardCount(payloads.count, coordinator: coordinator)
+        ensureCardCount(payloads.count)
 
         for (idx, payload) in payloads.enumerated() {
             pageImageViews[idx].image = UIImage(cgImage: payload.displayImage)
@@ -479,21 +548,6 @@ final class ZoomablePDFScrollView: UIScrollView {
                 theme.isDark ? UIColor.black.withAlphaComponent(0.32) : UIColor.black.withAlphaComponent(0.09)
             ).cgColor
             pageCardViews[idx].layer.shadowOpacity = theme.isDark ? 0.42 : 0.14
-
-            let canvas = canvasViews[idx]
-            canvas.tag = idx
-            canvas.isUserInteractionEnabled = isMarkupMode && (activeTool == .pen || activeTool == .highlighter || activeTool == .eraser)
-            canvas.drawingPolicy = pencilOnlyDrawing ? .pencilOnly : .anyInput
-            canvas.tool = Self.makePKTool(tool: activeTool, color: activeColor)
-
-            #if canImport(VisionKit)
-            if idx < liveTextInteractions.count {
-                liveTextInteractions[idx].preferredInteractionTypes = isMarkupMode ? [] : .textSelection
-                if isMarkupMode && liveTextInteractions[idx].hasActiveTextSelection {
-                    liveTextInteractions[idx].resetTextSelection()
-                }
-            }
-            #endif
         }
 
         if countChanged || keyChanged || zoomScale <= 1.02 {
@@ -502,13 +556,11 @@ final class ZoomablePDFScrollView: UIScrollView {
             syncHighlightsAndDrawingsIfNeeded(coordinator: coordinator)
         }
 
+        syncWindowAttachedInteractions(coordinator: coordinator)
+
         let zoomed = zoomScale > 1.02
         isScrollEnabled = zoomed && !(isMarkupMode && activeTool == .highlightBand)
         panGestureRecognizer.isEnabled = zoomed && !(isMarkupMode && activeTool == .highlightBand)
-
-        if !isMarkupMode {
-            scheduleLiveTextAnalysisIfSupported(isMarkupMode: isMarkupMode)
-        }
     }
 
     override func layoutSubviews() {
@@ -523,9 +575,119 @@ final class ZoomablePDFScrollView: UIScrollView {
         }
     }
 
+    // MARK: - Window-Attached Interaction Lifecycle
+
+    private func syncWindowAttachedInteractions(coordinator passedCoordinator: ZoomablePDFPageContainer.Coordinator? = nil) {
+        guard window != nil else {
+            tearDownWindowInteractions()
+            return
+        }
+        if !canAttachInitialWindowInteractions {
+            observeSceneActivationIfNeeded()
+        }
+
+        let coordinator = passedCoordinator ?? (delegate as? ZoomablePDFPageContainer.Coordinator)
+        let allowNewAttachment = canAttachInitialWindowInteractions
+        let needLiveCanvas = wantsInteractiveCanvas
+        for idx in pageCardViews.indices {
+            if needLiveCanvas, let coordinator {
+                if canvasViews[idx] != nil || allowNewAttachment {
+                    let canvas = ensureCanvasView(at: idx, coordinator: coordinator)
+                    canvas.tag = idx
+                    canvas.isUserInteractionEnabled = true
+                    canvas.drawingPolicy = currentPencilOnlyDrawing ? .pencilOnly : .anyInput
+                    canvas.tool = Self.makePKTool(tool: currentActiveTool, color: currentActiveColor)
+                    drawingImageViews[idx].isHidden = true
+                }
+            } else {
+                detachCanvasView(at: idx)
+                drawingImageViews[idx].isHidden = (drawingImageViews[idx].image == nil)
+            }
+
+            #if canImport(VisionKit)
+            if currentIsMarkupMode || !ImageAnalyzer.isSupported {
+                removeLiveTextInteraction(at: idx)
+            } else if idx < liveTextInteractions.count {
+                if let existing = liveTextInteractions[idx] {
+                    existing.preferredInteractionTypes = .textSelection
+                } else if allowNewAttachment {
+                    let interaction = ImageAnalysisInteraction()
+                    interaction.delegate = coordinator
+                    interaction.preferredInteractionTypes = .textSelection
+                    interaction.isSupplementaryInterfaceHidden = true
+                    pageImageViews[idx].addInteraction(interaction)
+                    liveTextInteractions[idx] = interaction
+                }
+            }
+            #endif
+        }
+
+        if let coordinator {
+            syncHighlightsAndDrawingsIfNeeded(coordinator: coordinator, forceDrawingRescale: true)
+        }
+
+        if !currentIsMarkupMode && allowNewAttachment {
+            scheduleLiveTextAnalysisIfSupported(isMarkupMode: currentIsMarkupMode)
+        }
+    }
+
+    private func tearDownWindowInteractions() {
+        cancelAllLiveTextTasks()
+        for idx in pageCardViews.indices {
+            detachCanvasView(at: idx)
+            drawingImageViews[idx].isHidden = (drawingImageViews[idx].image == nil)
+            #if canImport(VisionKit)
+            removeLiveTextInteraction(at: idx)
+            #endif
+        }
+    }
+
+    private func ensureCanvasView(at idx: Int, coordinator: ZoomablePDFPageContainer.Coordinator) -> PKCanvasView {
+        if let existing = canvasViews[idx] {
+            existing.delegate = coordinator
+            return existing
+        }
+        let canvas = PKCanvasView()
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.clipsToBounds = true
+        canvas.layer.cornerRadius = 6
+        canvas.delegate = coordinator
+        canvas.frame = pageCardViews[idx].bounds
+        pageCardViews[idx].addSubview(canvas)
+        canvasViews[idx] = canvas
+        loadedDrawingHashes[idx] = nil
+        return canvas
+    }
+
+    private func detachCanvasView(at idx: Int) {
+        guard idx >= 0, idx < canvasViews.count, let canvas = canvasViews[idx] else { return }
+        canvas.delegate = nil
+        canvas.removeFromSuperview()
+        canvasViews[idx] = nil
+    }
+
+    #if canImport(VisionKit)
+    private func removeLiveTextInteraction(at idx: Int) {
+        liveTextTasks[idx]?.cancel()
+        liveTextTasks.removeValue(forKey: idx)
+        guard idx >= 0, idx < liveTextInteractions.count, let interaction = liveTextInteractions[idx] else { return }
+        if interaction.hasActiveTextSelection {
+            interaction.resetTextSelection()
+        }
+        interaction.delegate = nil
+        pageImageViews[idx].removeInteraction(interaction)
+        liveTextInteractions[idx] = nil
+        if idx < analyzedPageSignatures.count {
+            analyzedPageSignatures[idx] = ""
+        }
+    }
+    #endif
+
     // MARK: - Subview Construction
 
-    private func ensureCardCount(_ count: Int, coordinator: ZoomablePDFPageContainer.Coordinator) {
+    private func ensureCardCount(_ count: Int) {
         while pageCardViews.count < count {
             let card = UIView()
             card.backgroundColor = .clear
@@ -542,6 +704,14 @@ final class ZoomablePDFScrollView: UIScrollView {
             imageView.translatesAutoresizingMaskIntoConstraints = true
             card.addSubview(imageView)
 
+            let drawingImageView = UIImageView()
+            drawingImageView.contentMode = .scaleToFill
+            drawingImageView.isUserInteractionEnabled = false
+            drawingImageView.clipsToBounds = true
+            drawingImageView.layer.cornerRadius = 6
+            drawingImageView.isHidden = true
+            card.addSubview(drawingImageView)
+
             let highlightOverlay = UIView()
             highlightOverlay.backgroundColor = .clear
             highlightOverlay.isUserInteractionEnabled = false
@@ -549,40 +719,26 @@ final class ZoomablePDFScrollView: UIScrollView {
             highlightOverlay.layer.cornerRadius = 6
             card.addSubview(highlightOverlay)
 
-            let canvas = PKCanvasView()
-            canvas.backgroundColor = .clear
-            canvas.isOpaque = false
-            canvas.isScrollEnabled = false
-            canvas.clipsToBounds = true
-            canvas.layer.cornerRadius = 6
-            canvas.delegate = coordinator
-            card.addSubview(canvas)
-
             #if canImport(VisionKit)
-            let interaction = ImageAnalysisInteraction()
-            interaction.delegate = coordinator
-            interaction.preferredInteractionTypes = .textSelection
-            interaction.isSupplementaryInterfaceHidden = true
-            imageView.addInteraction(interaction)
-            liveTextInteractions.append(interaction)
+            liveTextInteractions.append(nil)
             analyzedPageSignatures.append("")
             #endif
 
             stageView.insertSubview(card, belowSubview: spineShadowView)
             pageCardViews.append(card)
             pageImageViews.append(imageView)
+            drawingImageViews.append(drawingImageView)
             highlightLayersContainerViews.append(highlightOverlay)
-            canvasViews.append(canvas)
+            canvasViews.append(nil)
             loadedDrawingHashes.append(nil)
             lastAppliedCardWidths.append(0)
         }
         while pageCardViews.count > count {
             let idx = pageCardViews.count - 1
+            detachCanvasView(at: idx)
             #if canImport(VisionKit)
-            liveTextTasks[idx]?.cancel()
-            liveTextTasks.removeValue(forKey: idx)
+            removeLiveTextInteraction(at: idx)
             if idx < liveTextInteractions.count {
-                pageImageViews[idx].removeInteraction(liveTextInteractions[idx])
                 liveTextInteractions.removeLast()
             }
             if idx < analyzedPageSignatures.count {
@@ -591,6 +747,7 @@ final class ZoomablePDFScrollView: UIScrollView {
             #endif
             pageCardViews.popLast()?.removeFromSuperview()
             pageImageViews.removeLast()
+            drawingImageViews.removeLast()
             highlightLayersContainerViews.removeLast()
             canvasViews.removeLast()
             loadedDrawingHashes.removeLast()
@@ -644,14 +801,16 @@ final class ZoomablePDFScrollView: UIScrollView {
         pageCardViews[idx].frame = frame
         let localBounds = pageCardViews[idx].bounds
         pageImageViews[idx].frame = localBounds
+        drawingImageViews[idx].frame = localBounds
         highlightLayersContainerViews[idx].frame = localBounds
-        canvasViews[idx].frame = localBounds
+        canvasViews[idx]?.frame = localBounds
     }
 
     private func syncHighlightsAndDrawingsIfNeeded(
         coordinator: ZoomablePDFPageContainer.Coordinator,
         forceDrawingRescale: Bool = false
     ) {
+        let displayScale = max(2.0, traitCollection.displayScale)
         for (idx, payload) in currentPayloads.enumerated() where idx < pageCardViews.count {
             let overlay = highlightLayersContainerViews[idx]
             overlay.subviews.forEach { $0.removeFromSuperview() }
@@ -668,20 +827,34 @@ final class ZoomablePDFScrollView: UIScrollView {
                 overlay.addSubview(chip)
             }
 
-            let canvas = canvasViews[idx]
             let cardWidth = max(1.0, bounds.width)
             let dataHash = payload.drawingData?.hashValue
-            if forceDrawingRescale || loadedDrawingHashes[idx] != dataHash || abs(lastAppliedCardWidths[idx] - cardWidth) > 1.0 {
-                loadedDrawingHashes[idx] = dataHash
-                lastAppliedCardWidths[idx] = cardWidth
+            let needsUpdate = forceDrawingRescale || loadedDrawingHashes[idx] != dataHash || abs(lastAppliedCardWidths[idx] - cardWidth) > 1.0
+            guard needsUpdate else { continue }
+
+            loadedDrawingHashes[idx] = dataHash
+            lastAppliedCardWidths[idx] = cardWidth
+
+            let scale = cardWidth / Self.canonicalCanvasWidth
+            let scaledDrawing: PKDrawing?
+            if let data = payload.drawingData, let canonicalDrawing = try? PKDrawing(data: data) {
+                scaledDrawing = canonicalDrawing.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
+            } else {
+                scaledDrawing = nil
+            }
+
+            if let canvas = canvasViews[idx] {
                 coordinator.isApplyingDrawingFromModel = true
-                if let data = payload.drawingData, let canonicalDrawing = try? PKDrawing(data: data) {
-                    let scale = cardWidth / Self.canonicalCanvasWidth
-                    canvas.drawing = canonicalDrawing.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
-                } else {
-                    canvas.drawing = PKDrawing()
-                }
+                canvas.drawing = scaledDrawing ?? PKDrawing()
                 coordinator.isApplyingDrawingFromModel = false
+                drawingImageViews[idx].image = nil
+                drawingImageViews[idx].isHidden = true
+            } else if let scaledDrawing, !scaledDrawing.strokes.isEmpty, bounds.width > 1, bounds.height > 1 {
+                drawingImageViews[idx].image = scaledDrawing.image(from: bounds, scale: displayScale)
+                drawingImageViews[idx].isHidden = false
+            } else {
+                drawingImageViews[idx].image = nil
+                drawingImageViews[idx].isHidden = true
             }
         }
     }
@@ -708,29 +881,34 @@ final class ZoomablePDFScrollView: UIScrollView {
 
     private func scheduleLiveTextAnalysisIfSupported(isMarkupMode: Bool) {
         #if canImport(VisionKit)
-        guard !isMarkupMode, ImageAnalyzer.isSupported else { return }
+        guard !isMarkupMode, canAttachInitialWindowInteractions, ImageAnalyzer.isSupported else { return }
 
         for (idx, payload) in currentPayloads.enumerated() where idx < liveTextInteractions.count {
+            guard let interaction = liveTextInteractions[idx] else { continue }
             let sig = "\(payload.pageNumber)_\(payload.renderSignature)"
-            if analyzedPageSignatures[idx] == sig && liveTextInteractions[idx].analysis != nil {
+            if analyzedPageSignatures[idx] == sig && interaction.analysis != nil {
                 continue
             }
             liveTextTasks[idx]?.cancel()
-            let interaction = liveTextInteractions[idx]
             let rawCGImage = payload.rawImage
             let task = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self,
+                      self.window != nil,
                       idx < self.currentPayloads.count,
-                      self.currentPayloads[idx].pageNumber == payload.pageNumber else {
+                      self.currentPayloads[idx].pageNumber == payload.pageNumber,
+                      let currentInteraction = self.liveTextInteractions[idx],
+                      currentInteraction === interaction else {
                     return
                 }
                 let analyzer = ImageAnalyzer()
                 let config = ImageAnalyzer.Configuration([.text])
                 if let analysis = try? await analyzer.analyze(rawCGImage, orientation: .up, configuration: config),
                    !Task.isCancelled,
+                   self.window != nil,
                    idx < self.liveTextInteractions.count,
-                   self.currentPayloads[idx].pageNumber == payload.pageNumber {
+                   self.currentPayloads[idx].pageNumber == payload.pageNumber,
+                   self.liveTextInteractions[idx] === interaction {
                     interaction.analysis = analysis
                     self.analyzedPageSignatures[idx] = sig
                 }
@@ -743,7 +921,7 @@ final class ZoomablePDFScrollView: UIScrollView {
     func clearActiveLiveTextSelectionIfAny() -> Bool {
         #if canImport(VisionKit)
         var cleared = false
-        for interaction in liveTextInteractions where interaction.hasActiveTextSelection {
+        for interaction in liveTextInteractions.compactMap({ $0 }) where interaction.hasActiveTextSelection {
             interaction.resetTextSelection()
             cleared = true
         }

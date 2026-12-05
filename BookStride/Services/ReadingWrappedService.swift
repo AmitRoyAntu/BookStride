@@ -56,6 +56,7 @@ public struct MonthlyWrappedData: Equatable {
     public let longestSessionBookTitle: String?
     public let mostReadBook: WrappedBookSummary?
     public let completedBooks: [WrappedBookSummary]
+    public let activeBooks: [WrappedBookSummary]
     public let totalSessionsCount: Int
     public let totalPagesRead: Int
     public let dataGroundedHighlight: String
@@ -72,6 +73,7 @@ public struct MonthlyWrappedData: Equatable {
         longestSessionBookTitle: String?,
         mostReadBook: WrappedBookSummary?,
         completedBooks: [WrappedBookSummary],
+        activeBooks: [WrappedBookSummary] = [],
         totalSessionsCount: Int,
         totalPagesRead: Int,
         dataGroundedHighlight: String,
@@ -87,6 +89,7 @@ public struct MonthlyWrappedData: Equatable {
         self.longestSessionBookTitle = longestSessionBookTitle
         self.mostReadBook = mostReadBook
         self.completedBooks = completedBooks
+        self.activeBooks = activeBooks
         self.totalSessionsCount = totalSessionsCount
         self.totalPagesRead = totalPagesRead
         self.dataGroundedHighlight = dataGroundedHighlight
@@ -101,6 +104,7 @@ public struct YearlyWrappedData: Equatable {
     public let readingDaysCount: Int
     public let totalDaysInYear: Int
     public let uniqueBooksCompleted: [WrappedBookSummary]
+    public let activeBooks: [WrappedBookSummary]
     public let booksStartedCount: Int
     public let currentlyReadingCount: Int
     public let mostReadBook: WrappedBookSummary?
@@ -119,6 +123,7 @@ public struct YearlyWrappedData: Equatable {
         readingDaysCount: Int,
         totalDaysInYear: Int,
         uniqueBooksCompleted: [WrappedBookSummary],
+        activeBooks: [WrappedBookSummary] = [],
         booksStartedCount: Int,
         currentlyReadingCount: Int,
         mostReadBook: WrappedBookSummary?,
@@ -136,6 +141,7 @@ public struct YearlyWrappedData: Equatable {
         self.readingDaysCount = readingDaysCount
         self.totalDaysInYear = totalDaysInYear
         self.uniqueBooksCompleted = uniqueBooksCompleted
+        self.activeBooks = activeBooks
         self.booksStartedCount = booksStartedCount
         self.currentlyReadingCount = currentlyReadingCount
         self.mostReadBook = mostReadBook
@@ -257,17 +263,7 @@ public enum ReadingWrappedService {
                 let bookSecs = bookTimeMap[b.id] ?? 0
                 let bookPages = bookPagesMap[b.id] ?? 0
                 completedSummaries.append(
-                    WrappedBookSummary(
-                        id: b.id,
-                        title: b.title,
-                        author: b.author,
-                        coverColorHex: b.coverColorHex,
-                        coverIcon: b.coverIcon,
-                        totalActiveSeconds: bookSecs,
-                        pagesRead: bookPages,
-                        rating: b.rating,
-                        finishDate: b.finishDate
-                    )
+                    makeBookSummary(for: b, activeSeconds: bookSecs, pagesRead: bookPages)
                 )
             }
         }
@@ -276,19 +272,20 @@ public enum ReadingWrappedService {
         var mostReadBook: WrappedBookSummary? = nil
         if let topBookEntry = bookTimeMap.max(by: { $0.value < $1.value }), topBookEntry.value > 0 {
             if let matchedBook = books.first(where: { $0.id == topBookEntry.key }) {
-                mostReadBook = WrappedBookSummary(
-                    id: matchedBook.id,
-                    title: matchedBook.title,
-                    author: matchedBook.author,
-                    coverColorHex: matchedBook.coverColorHex,
-                    coverIcon: matchedBook.coverIcon,
-                    totalActiveSeconds: topBookEntry.value,
-                    pagesRead: bookPagesMap[matchedBook.id] ?? 0,
-                    rating: matchedBook.rating,
-                    finishDate: matchedBook.finishDate
+                mostReadBook = makeBookSummary(
+                    for: matchedBook,
+                    activeSeconds: topBookEntry.value,
+                    pagesRead: bookPagesMap[matchedBook.id] ?? 0
                 )
             }
         }
+        
+        let activeSummaries = makeActiveBookSummaries(
+            from: books,
+            completedIds: uniqueCompletedBookIds,
+            timeMap: bookTimeMap,
+            pagesMap: bookPagesMap
+        )
         
         let longestSessionTitle = books.first(where: { $0.id == longestSessionBookId })?.title
         let isEmpty = (totalReadingSeconds == 0 && completedSummaries.isEmpty)
@@ -315,6 +312,7 @@ public enum ReadingWrappedService {
             longestSessionBookTitle: longestSessionTitle,
             mostReadBook: mostReadBook,
             completedBooks: completedSummaries,
+            activeBooks: activeSummaries,
             totalSessionsCount: totalSessionsCount,
             totalPagesRead: totalPagesRead,
             dataGroundedHighlight: highlight,
@@ -413,16 +411,10 @@ public enum ReadingWrappedService {
             if isCompletedInYear && !uniqueCompletedIds.contains(b.id) {
                 uniqueCompletedIds.insert(b.id)
                 completedSummaries.append(
-                    WrappedBookSummary(
-                        id: b.id,
-                        title: b.title,
-                        author: b.author,
-                        coverColorHex: b.coverColorHex,
-                        coverIcon: b.coverIcon,
-                        totalActiveSeconds: bookTimeMap[b.id] ?? 0,
-                        pagesRead: bookPagesMap[b.id] ?? 0,
-                        rating: b.rating,
-                        finishDate: b.finishDate
+                    makeBookSummary(
+                        for: b,
+                        activeSeconds: bookTimeMap[b.id] ?? 0,
+                        pagesRead: bookPagesMap[b.id] ?? 0
                     )
                 )
             }
@@ -441,19 +433,20 @@ public enum ReadingWrappedService {
         var mostReadBook: WrappedBookSummary? = nil
         if let topEntry = bookTimeMap.max(by: { $0.value < $1.value }), topEntry.value > 0 {
             if let matched = books.first(where: { $0.id == topEntry.key }) {
-                mostReadBook = WrappedBookSummary(
-                    id: matched.id,
-                    title: matched.title,
-                    author: matched.author,
-                    coverColorHex: matched.coverColorHex,
-                    coverIcon: matched.coverIcon,
-                    totalActiveSeconds: topEntry.value,
-                    pagesRead: bookPagesMap[matched.id] ?? 0,
-                    rating: matched.rating,
-                    finishDate: matched.finishDate
+                mostReadBook = makeBookSummary(
+                    for: matched,
+                    activeSeconds: topEntry.value,
+                    pagesRead: bookPagesMap[matched.id] ?? 0
                 )
             }
         }
+        
+        let activeSummaries = makeActiveBookSummaries(
+            from: books,
+            completedIds: uniqueCompletedIds,
+            timeMap: bookTimeMap,
+            pagesMap: bookPagesMap
+        )
         
         // Most productive month
         var mostProductiveMonthName: String? = nil
@@ -491,6 +484,7 @@ public enum ReadingWrappedService {
             readingDaysCount: activeDaysSet.count,
             totalDaysInYear: totalDaysInYear,
             uniqueBooksCompleted: completedSummaries,
+            activeBooks: activeSummaries,
             booksStartedCount: booksStartedCount,
             currentlyReadingCount: currentlyReadingCount,
             mostReadBook: mostReadBook,
@@ -580,6 +574,66 @@ public enum ReadingWrappedService {
         return list
     }
     
+    // MARK: - Helpers
+
+    private static func makeBookSummary(
+        for book: BookDTO,
+        activeSeconds: Int,
+        pagesRead: Int
+    ) -> WrappedBookSummary {
+        WrappedBookSummary(
+            id: book.id,
+            title: book.title,
+            author: book.author,
+            coverColorHex: book.coverColorHex,
+            coverIcon: book.coverIcon,
+            coverImageData: book.coverImageData,
+            totalActiveSeconds: activeSeconds,
+            pagesRead: pagesRead,
+            rating: book.rating,
+            finishDate: book.finishDate
+        )
+    }
+    
+    /// Builds an ordered, deduplicated list of books read or finished during the period,
+    /// ensuring cover artwork is carried for both completed and in-progress books.
+    private static func makeActiveBookSummaries(
+        from books: [BookDTO],
+        completedIds: Set<UUID>,
+        timeMap: [UUID: Int],
+        pagesMap: [UUID: Int]
+    ) -> [WrappedBookSummary] {
+        var seenIds = Set<UUID>()
+        var summaries: [WrappedBookSummary] = []
+        for book in books {
+            let secs = timeMap[book.id] ?? 0
+            let isCompleted = completedIds.contains(book.id)
+            guard (secs > 0 || isCompleted), !seenIds.contains(book.id) else { continue }
+            seenIds.insert(book.id)
+            summaries.append(
+                makeBookSummary(
+                    for: book,
+                    activeSeconds: secs,
+                    pagesRead: pagesMap[book.id] ?? 0
+                )
+            )
+        }
+        return summaries.sorted { lhs, rhs in
+            if lhs.totalActiveSeconds != rhs.totalActiveSeconds {
+                return lhs.totalActiveSeconds > rhs.totalActiveSeconds
+            }
+            let lhsDone = completedIds.contains(lhs.id)
+            let rhsDone = completedIds.contains(rhs.id)
+            if lhsDone != rhsDone {
+                return lhsDone
+            }
+            if lhs.pagesRead != rhs.pagesRead {
+                return lhs.pagesRead > rhs.pagesRead
+            }
+            return lhs.title < rhs.title
+        }
+    }
+
     private static func emptyMonthlyData(month: Int, year: Int) -> MonthlyWrappedData {
         MonthlyWrappedData(
             month: month,
@@ -592,6 +646,7 @@ public enum ReadingWrappedService {
             longestSessionBookTitle: nil,
             mostReadBook: nil,
             completedBooks: [],
+            activeBooks: [],
             totalSessionsCount: 0,
             totalPagesRead: 0,
             dataGroundedHighlight: "No reading sessions recorded for this month.",
@@ -607,6 +662,7 @@ public enum ReadingWrappedService {
             readingDaysCount: 0,
             totalDaysInYear: 365,
             uniqueBooksCompleted: [],
+            activeBooks: [],
             booksStartedCount: 0,
             currentlyReadingCount: 0,
             mostReadBook: nil,

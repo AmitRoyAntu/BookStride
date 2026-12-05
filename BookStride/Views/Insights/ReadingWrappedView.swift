@@ -71,6 +71,7 @@ public struct ReadingWrappedView: View {
                 author: b.author,
                 coverColorHex: b.coverColorHex,
                 coverIcon: b.coverIcon,
+                coverImageData: b.coverImageData,
                 totalPages: b.totalPages,
                 currentPage: b.currentPage,
                 status: b.statusRawValue,
@@ -283,7 +284,7 @@ public struct ReadingWrappedView: View {
     }
     
     private var stylingControlBar: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 16) {
             // Format Picker (Story vs Square)
             Picker("Format", selection: $customization.format) {
                 ForEach(WrappedCardFormat.allCases) { format in
@@ -291,18 +292,53 @@ public struct ReadingWrappedView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .frame(maxWidth: 260)
             
-            Spacer()
+            Spacer(minLength: 8)
             
-            // Theme Style Picker
-            Picker("Style", selection: $customization.theme) {
+            // Curated Theme Swatch Bar
+            HStack(spacing: 8) {
                 ForEach(WrappedThemeStyle.allCases) { theme in
-                    Text(theme.rawValue).tag(theme)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            customization.theme = theme
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(theme.swatchColor)
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.black.opacity(0.18), lineWidth: 0.75)
+                                )
+                            if customization.theme == theme {
+                                Text(theme.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, customization.theme == theme ? 10 : 6)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(customization.theme == theme ? BookStrideTheme.cardLight : BookStrideTheme.cardLight.opacity(0.45))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(
+                                            customization.theme == theme ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight,
+                                            lineWidth: customization.theme == theme ? 1.2 : 0.8
+                                        )
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(theme.rawValue)
+                    .accessibilityLabel(theme.rawValue)
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 260)
         }
         .padding(.horizontal, 4)
     }
@@ -498,7 +534,7 @@ public struct ReadingWrappedView: View {
                 }
                 
                 Section {
-                    Text("Privacy note: Reading Wrapped cards never include personal journal notes or quotes. All cards are rendered entirely on your iPad.")
+                    Text("Privacy note: Reading Wrapped cards never include personal journal notes or quotes. All cards are rendered locally on your device.")
                         .font(.caption)
                         .foregroundColor(BookStrideTheme.mutedSlate)
                 }

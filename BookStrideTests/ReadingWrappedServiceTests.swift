@@ -17,6 +17,7 @@ public enum ReadingWrappedServiceTests {
         testMostReadBookIdentification()
         testEmptyPeriods()
         testUnicodeAndLongTitles()
+        testCoverImageDataAndActiveBooksPropagation()
         print("✅ ReadingWrappedServiceTests passed successfully.\n")
     }
     
@@ -357,6 +358,95 @@ public enum ReadingWrappedServiceTests {
         
         assert(!wrapped.isEmpty, "Unicode book monthly wrapped should not be empty")
         assert(wrapped.completedBooks.first?.title == unicodeTitle, "Unicode title should be preserved exactly")
+    }
+    
+    private static func testCoverImageDataAndActiveBooksPropagation() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        
+        let finishedCover = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+        let activeCover = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x02])
+        
+        let finishedBookId = UUID()
+        let activeBookId = UUID()
+        let finishDate = cal.date(from: DateComponents(year: 2026, month: 11, day: 18, hour: 19))!
+        let sessionDate1 = cal.date(from: DateComponents(year: 2026, month: 11, day: 4, hour: 10))!
+        let sessionDate2 = cal.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: 21))!
+        
+        let books = [
+            BookDTO(
+                id: finishedBookId,
+                title: "Pachinko",
+                author: "Min Jin Lee",
+                coverColorHex: "navy",
+                coverImageData: finishedCover,
+                totalPages: 490,
+                currentPage: 490,
+                status: ReadingStatus.finished.rawValue,
+                finishDate: finishDate
+            ),
+            BookDTO(
+                id: activeBookId,
+                title: "The Brothers Karamazov",
+                author: "Fyodor Dostoevsky",
+                coverColorHex: "burgundy",
+                coverImageData: activeCover,
+                totalPages: 800,
+                currentPage: 340,
+                status: ReadingStatus.currentlyReading.rawValue
+            )
+        ]
+        
+        let sessions = [
+            ReadingSessionDTO(
+                id: UUID(),
+                bookId: finishedBookId,
+                startedAt: sessionDate1,
+                endedAt: sessionDate1.addingTimeInterval(1800),
+                status: SessionStatus.completed.rawValue,
+                accumulatedActiveSeconds: 1800,
+                startPage: 440,
+                endPage: 490
+            ),
+            ReadingSessionDTO(
+                id: UUID(),
+                bookId: activeBookId,
+                startedAt: sessionDate2,
+                endedAt: sessionDate2.addingTimeInterval(5400),
+                status: SessionStatus.completed.rawValue,
+                accumulatedActiveSeconds: 5400,
+                startPage: 200,
+                endPage: 265
+            )
+        ]
+        
+        let monthly = ReadingWrappedService.computeMonthlyWrapped(
+            month: 11,
+            year: 2026,
+            sessions: sessions,
+            books: books,
+            calendar: cal
+        )
+        
+        assert(monthly.mostReadBook?.id == activeBookId, "Most read book should be The Brothers Karamazov")
+        assert(monthly.mostReadBook?.coverImageData == activeCover, "Most read book should preserve coverImageData")
+        assert(monthly.completedBooks.first?.coverImageData == finishedCover, "Completed book should preserve coverImageData")
+        assert(monthly.activeBooks.count == 2, "Monthly activeBooks should include both active and completed books, got \(monthly.activeBooks.count)")
+        assert(monthly.activeBooks.first?.id == activeBookId, "Monthly activeBooks should sort highest-time book first")
+        assert(monthly.activeBooks.last?.coverImageData == finishedCover, "Monthly activeBooks should preserve coverImageData on every entry")
+        
+        let yearly = ReadingWrappedService.computeYearlyWrapped(
+            year: 2026,
+            sessions: sessions,
+            books: books,
+            calendar: cal
+        )
+        
+        assert(yearly.mostReadBook?.id == activeBookId, "Yearly most read book should be The Brothers Karamazov")
+        assert(yearly.mostReadBook?.coverImageData == activeCover, "Yearly most read book should preserve coverImageData")
+        assert(yearly.uniqueBooksCompleted.first?.coverImageData == finishedCover, "Yearly completed book should preserve coverImageData")
+        assert(yearly.activeBooks.count == 2, "Yearly activeBooks should include both books")
+        assert(yearly.activeBooks.first?.coverImageData == activeCover, "Yearly activeBooks should preserve coverImageData")
     }
 }
 

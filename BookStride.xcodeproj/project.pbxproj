@@ -115,6 +115,9 @@
 		A1000128 /* BookReaderContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000111 /* BookReaderContainerView.swift */; };
 		A1000129 /* PDFiumBridge in Frameworks */ = {isa = PBXBuildFile; productRef = P1000002 /* PDFiumBridge */; };
 		A1000130 /* PDFiumReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000112 /* PDFiumReaderView.swift */; };
+		A1000131 /* PDFScanImageProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000113 /* PDFScanImageProcessor.swift */; };
+		A1000132 /* ZoomablePDFPageContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000114 /* ZoomablePDFPageContainer.swift */; };
+		A1000133 /* BookPageAnnotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000115 /* BookPageAnnotation.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -244,6 +247,9 @@
 		B1000110 /* EPUBReaderWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBReaderWebView.swift; sourceTree = "<group>"; };
 		B1000111 /* BookReaderContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookReaderContainerView.swift; sourceTree = "<group>"; };
 		B1000112 /* PDFiumReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFiumReaderView.swift; sourceTree = "<group>"; };
+		B1000113 /* PDFScanImageProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFScanImageProcessor.swift; sourceTree = "<group>"; };
+		B1000114 /* ZoomablePDFPageContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomablePDFPageContainer.swift; sourceTree = "<group>"; };
+		B1000115 /* BookPageAnnotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookPageAnnotation.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -323,6 +329,7 @@
 				B1000003 /* ReadingSession.swift */,
 				B1000004 /* ReadingGoal.swift */,
 				B1000005 /* JournalEntry.swift */,
+				B1000115 /* BookPageAnnotation.swift */,
 				B1000006 /* ModelEnums.swift */,
 				B1000007 /* SchemaExport.swift */,
 			);
@@ -354,6 +361,7 @@
 				B1000106 /* SwiftDataBackupCoordinator.swift */,
 				B1000107 /* BookFileBookmarkService.swift */,
 				B1000108 /* ReaderPreferences.swift */,
+				B1000113 /* PDFScanImageProcessor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -534,6 +542,7 @@
 				B1000110 /* EPUBReaderWebView.swift */,
 				B1000111 /* BookReaderContainerView.swift */,
 				B1000112 /* PDFiumReaderView.swift */,
+				B1000114 /* ZoomablePDFPageContainer.swift */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -677,6 +686,7 @@
 				A1000003 /* ReadingSession.swift in Sources */,
 				A1000004 /* ReadingGoal.swift in Sources */,
 				A1000005 /* JournalEntry.swift in Sources */,
+				A1000133 /* BookPageAnnotation.swift in Sources */,
 				A1000006 /* ModelEnums.swift in Sources */,
 				A1000007 /* SchemaExport.swift in Sources */,
 				A1000008 /* ReadingTimerService.swift in Sources */,
@@ -754,6 +764,8 @@
 				A1000123 /* SwiftDataBackupCoordinator.swift in Sources */,
 				A1000124 /* BookFileBookmarkService.swift in Sources */,
 				A1000125 /* ReaderPreferences.swift in Sources */,
+				A1000131 /* PDFScanImageProcessor.swift in Sources */,
+				A1000132 /* ZoomablePDFPageContainer.swift in Sources */,
 				A1000126 /* PDFKitReaderRepresentable.swift in Sources */,
 				A1000127 /* EPUBReaderWebView.swift in Sources */,
 				A1000128 /* BookReaderContainerView.swift in Sources */,
