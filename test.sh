@@ -21,6 +21,8 @@ swiftc -module-cache-path /tmp/clang-cache \
   BookStride/Services/CoverImageOptimizer.swift \
   BookStride/Services/AppleBooksService.swift \
   BookStride/Services/BookImportService.swift \
+  BookStride/Services/BookFileBookmarkService.swift \
+  BookStride/Services/ReaderPreferences.swift \
   BookStride/Services/ReadingActivityAttributes.swift \
   BookStride/Services/ReadingLiveActivityManager.swift \
   BookStride/Services/BookStrideEntities.swift \
@@ -43,6 +45,7 @@ swiftc -module-cache-path /tmp/clang-cache \
   BookStrideTests/DeskAndStorageEnhancementsTests.swift \
   BookStrideTests/StudioThemeTests.swift \
   BookStrideTests/SharedBackupFolderTests.swift \
+  BookStrideTests/BookReaderAndBookmarkTests.swift \
   BookStrideTests/TestRunner.swift \
   -o /tmp/BookStride_runner
 

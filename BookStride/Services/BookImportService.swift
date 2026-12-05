@@ -38,7 +38,7 @@ public enum BookImportError: LocalizedError, Equatable {
     }
 }
 
-public struct ExtractedBookMetadata: Identifiable, Equatable {
+public struct ExtractedBookMetadata: Identifiable, Equatable, Sendable {
     public let id: UUID = UUID()
     public var title: String
     public var author: String
@@ -49,6 +49,7 @@ public struct ExtractedBookMetadata: Identifiable, Equatable {
     public var fileName: String
     public var isDRMProtected: Bool
     public var appleBooksURL: String?
+    public var sourceBookmarkData: Data?
     
     public init(
         title: String,
@@ -59,7 +60,8 @@ public struct ExtractedBookMetadata: Identifiable, Equatable {
         format: BookSourceFormat,
         fileName: String,
         isDRMProtected: Bool = false,
-        appleBooksURL: String? = nil
+        appleBooksURL: String? = nil,
+        sourceBookmarkData: Data? = nil
     ) {
         self.title = title
         self.author = author
@@ -70,6 +72,21 @@ public struct ExtractedBookMetadata: Identifiable, Equatable {
         self.fileName = fileName
         self.isDRMProtected = isDRMProtected
         self.appleBooksURL = appleBooksURL
+        self.sourceBookmarkData = sourceBookmarkData
+    }
+}
+
+public struct EPUBChapterItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let index: Int
+    public let title: String
+    public let entryPath: String
+    
+    public init(index: Int, title: String, entryPath: String) {
+        self.id = "\(index)_\(entryPath)"
+        self.index = index
+        self.title = title
+        self.entryPath = entryPath
     }
 }
 
@@ -89,14 +106,28 @@ public enum BookImportService {
         let fileExtension = url.pathExtension.lowercased()
         let fileName = url.lastPathComponent
         
+        var metadata: ExtractedBookMetadata
         switch fileExtension {
         case "pdf":
-            return try parsePDF(at: url, fileName: fileName)
+            metadata = try parsePDF(at: url, fileName: fileName)
         case "epub":
-            return try parseEPUB(at: url, fileName: fileName)
+            metadata = try parseEPUB(at: url, fileName: fileName)
         default:
             throw BookImportError.unsupportedFormat(fileExtension.isEmpty ? "unknown" : fileExtension)
         }
+        
+        // Capture persistent security-scoped bookmark while access is open so zero duplicate copies are stored
+        #if os(macOS)
+        let bookmarkOptions: URL.BookmarkCreationOptions = .withSecurityScope
+        #else
+        let bookmarkOptions: URL.BookmarkCreationOptions = []
+        #endif
+        metadata.sourceBookmarkData = try? url.bookmarkData(
+            options: bookmarkOptions,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        return metadata
     }
     
     /// Extracts metadata and thumbnail from an EPUB or PDF file URL.
@@ -158,6 +189,115 @@ public enum BookImportService {
         }
         
         return try parseEPUBData(fileData, fileName: fileName)
+    }
+    
+    /// Parses the OPF `<spine>` reading order and extracts ordered chapters for on-demand EPUB rendering.
+    public static func parseEPUBChapters(from data: Data) -> [EPUBChapterItem] {
+        let entries = parseZipEntries(data: data)
+        guard !entries.isEmpty else { return [] }
+        
+        var opfEntry: ZipEntryHeader? = nil
+        if let containerEntry = entries.first(where: { $0.fileName.lowercased() == "meta-inf/container.xml" }),
+           let containerData = extractEntryData(entry: containerEntry, from: data),
+           let containerXML = String(data: containerData, encoding: .utf8) ?? String(data: containerData, encoding: .isoLatin1),
+           let rootPath = parseContainerRootfilePath(xml: containerXML) {
+            let normalizedRoot = rootPath.removingPercentEncoding ?? rootPath
+            opfEntry = entries.first(where: { $0.fileName == normalizedRoot })
+                ?? entries.first(where: { $0.fileName.caseInsensitiveCompare(normalizedRoot) == .orderedSame })
+        }
+        if opfEntry == nil {
+            opfEntry = entries.first(where: { $0.fileName.lowercased().hasSuffix(".opf") })
+        }
+        guard let opfEntry,
+              let opfData = extractEntryData(entry: opfEntry, from: data),
+              let opfXML = String(data: opfData, encoding: .utf8) ?? String(data: opfData, encoding: .isoLatin1) else {
+            return []
+        }
+        
+        // Map manifest item id -> href
+        var manifestHrefById: [String: String] = [:]
+        if let itemRegex = try? NSRegularExpression(pattern: "<item\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            let range = NSRange(opfXML.startIndex..<opfXML.endIndex, in: opfXML)
+            for match in itemRegex.matches(in: opfXML, options: [], range: range) {
+                if let tagRange = Range(match.range, in: opfXML) {
+                    let tag = String(opfXML[tagRange])
+                    if let id = extractAttribute("id", from: tag),
+                       let href = extractAttribute("href", from: tag) {
+                        manifestHrefById[id] = href
+                    }
+                }
+            }
+        }
+        
+        // Parse ordered <itemref idref="..."/> entries inside <spine>
+        var orderedPaths: [String] = []
+        if let refRegex = try? NSRegularExpression(pattern: "<itemref\\b[^>]*>", options: [.caseInsensitive]) {
+            let range = NSRange(opfXML.startIndex..<opfXML.endIndex, in: opfXML)
+            for match in refRegex.matches(in: opfXML, options: [], range: range) {
+                if let tagRange = Range(match.range, in: opfXML) {
+                    let tag = String(opfXML[tagRange])
+                    if let idref = extractAttribute("idref", from: tag),
+                       let href = manifestHrefById[idref] {
+                        let resolved = resolveRelativePath(href, relativeTo: opfEntry.fileName)
+                        let decoded = resolved.removingPercentEncoding ?? resolved
+                        orderedPaths.append(decoded)
+                    }
+                }
+            }
+        }
+        
+        if orderedPaths.isEmpty {
+            orderedPaths = entries
+                .map(\.fileName)
+                .filter {
+                    let lower = $0.lowercased()
+                    return lower.hasSuffix(".xhtml") || lower.hasSuffix(".html") || lower.hasSuffix(".htm")
+                }
+                .sorted()
+        }
+        
+        var chapters: [EPUBChapterItem] = []
+        for (idx, path) in orderedPaths.enumerated() {
+            var chapterTitle = "Chapter \(idx + 1)"
+            if let entry = entries.first(where: { $0.fileName == path })
+                ?? entries.first(where: { $0.fileName.caseInsensitiveCompare(path) == .orderedSame }),
+               let rawData = extractEntryData(entry: entry, from: data),
+               let html = String(data: rawData, encoding: .utf8) ?? String(data: rawData, encoding: .isoLatin1) {
+                if let heading = parseFirstHeading(fromHTML: html), !heading.isEmpty {
+                    chapterTitle = heading
+                }
+            }
+            chapters.append(EPUBChapterItem(index: idx, title: chapterTitle, entryPath: path))
+        }
+        return chapters
+    }
+    
+    /// Extracts raw UTF-8 HTML string for a single EPUB spine entry path on demand.
+    public static func extractEPUBChapterHTML(entryPath: String, from archiveData: Data) -> String? {
+        let entries = parseZipEntries(data: archiveData)
+        guard let entry = entries.first(where: { $0.fileName == entryPath })
+            ?? entries.first(where: { $0.fileName.caseInsensitiveCompare(entryPath) == .orderedSame }),
+              let data = extractEntryData(entry: entry, from: archiveData) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+    
+    private static func parseFirstHeading(fromHTML html: String) -> String? {
+        for tag in ["h1", "h2", "title"] {
+            let pattern = "<\(tag)(?:\\s[^>]*)?>(.*?)</\(tag)>"
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+                let range = NSRange(html.startIndex..<html.endIndex, in: html)
+                if let match = regex.firstMatch(in: html, options: [], range: range),
+                   let capRange = Range(match.range(at: 1), in: html) {
+                    let cleaned = cleanXMLText(String(html[capRange]))
+                    if !cleaned.isEmpty && cleaned.count <= 80 {
+                        return cleaned
+                    }
+                }
+            }
+        }
+        return nil
     }
     
     /// Parses raw EPUB binary data. Public for pure unit testability.

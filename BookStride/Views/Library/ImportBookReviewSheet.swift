@@ -259,6 +259,9 @@ public struct ImportBookReviewSheet: View {
         
         modelContext.insert(newBook)
         try? modelContext.save()
+        if let bookmarkData = metadata.sourceBookmarkData {
+            BookFileBookmarkService.shared.saveBookmarkData(bookmarkData, for: newBook.id)
+        }
         IncomingShareProcessor.refreshBookCache(in: modelContext)
         
         onImportSuccess?(newBook)

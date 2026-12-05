@@ -32,6 +32,7 @@ struct TestRunner {
         DeskAndStorageEnhancementsTests.runAllTests()
         SharedBackupFolderTests.runAllTests()
         StudioThemeTests.runAllTests()
+        BookReaderAndBookmarkTests.runAllTests()
         
         let elapsed = Date().timeIntervalSince(startTime)
         let formattedTime = String(format: "%.3f", elapsed)

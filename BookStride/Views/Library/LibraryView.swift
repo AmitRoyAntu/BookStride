@@ -58,6 +58,7 @@ public struct LibraryView: View {
     @State private var showingUpNextQueue: Bool = false
     @State private var finishedPromptNextBook: Book? = nil
     @State private var showingStartNextPrompt: Bool = false
+    @State private var bookForReader: Book? = nil
     
     @Namespace private var viewModeNamespace
     @Namespace private var tagPillNamespace
@@ -350,6 +351,15 @@ public struct LibraryView: View {
         .sheet(item: $importedMetadataToReview) { metadata in
             ImportBookReviewSheet(metadata: metadata)
         }
+        #if os(iOS)
+        .fullScreenCover(item: $bookForReader) { book in
+            BookReaderContainerView(book: book)
+        }
+        #else
+        .sheet(item: $bookForReader) { book in
+            BookReaderContainerView(book: book)
+        }
+        #endif
         .sheet(item: $bookForProgressUpdate) { book in
             UpdateProgressSheet(book: book)
         }
@@ -526,6 +536,13 @@ public struct LibraryView: View {
     }
     
     private func startReadingSession(for book: Book) {
+        if book.sourceFormat == .pdf
+            || book.sourceFormat == .epub
+            || book.importedFileName != nil
+            || BookFileBookmarkService.shared.hasDirectBookmark(for: book.id) {
+            bookForReader = book
+            return
+        }
         if timerService.activeState?.bookId == book.id {
             timerService.shouldOpenTimerModal = true
             return

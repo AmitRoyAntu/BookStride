@@ -66,6 +66,7 @@ public enum SwiftDataBackupCoordinator {
                 sourceFormat: b.sourceFormatRawValue,
                 queueOrder: b.queueOrder,
                 tagsRawValue: b.tagsRawValue,
+                bookmarkedPagesRaw: b.bookmarkedPagesRaw,
                 createdAt: b.createdAt,
                 updatedAt: b.updatedAt
             )
@@ -200,6 +201,7 @@ public enum SwiftDataBackupCoordinator {
                     existing.sourceFormatRawValue = bDTO.sourceFormat
                     existing.queueOrder = bDTO.queueOrder
                     existing.tagsRawValue = bDTO.tagsRawValue
+                    existing.bookmarkedPagesRaw = bDTO.bookmarkedPagesRaw
                     existing.updatedAt = bDTO.updatedAt
                     booksUpdated += 1
                 } else if existing.coverImageData == nil, let coverData = bDTO.coverImageData {
@@ -227,6 +229,7 @@ public enum SwiftDataBackupCoordinator {
                     sourceFormat: BookSourceFormat(rawValue: bDTO.sourceFormat ?? "Manual") ?? .manual,
                     queueOrder: bDTO.queueOrder,
                     tags: BookTag.decodeList(from: bDTO.tagsRawValue),
+                    bookmarkedPages: Book.decodePageList(from: bDTO.bookmarkedPagesRaw),
                     createdAt: bDTO.createdAt,
                     updatedAt: bDTO.updatedAt
                 )

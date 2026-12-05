@@ -1,0 +1,1277 @@
+import SwiftUI
+import SwiftData
+import Combine
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
+
+public struct BookReaderContainerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    public let book: Book
+
+    private var timerService: ReadingTimerService { ReadingTimerService.shared }
+    @ObservedObject private var fileBookmarkService = BookFileBookmarkService.shared
+
+    @AppStorage(ReaderPreferenceKeys.paperTheme) private var paperThemeRaw: String = ReaderPaperTheme.ivory.rawValue
+    @AppStorage(ReaderPreferenceKeys.pdfLayoutMode) private var pdfLayoutRaw: String = PDFPageLayoutMode.singleSwipe.rawValue
+    @AppStorage(ReaderPreferenceKeys.epubFontSize) private var epubFontSize: Double = 19.0
+    @AppStorage(ReaderPreferenceKeys.epubLineHeight) private var epubLineHeight: Double = 1.65
+    @AppStorage(ReaderPreferenceKeys.keepScreenAwake) private var keepScreenAwake: Bool = true
+
+    @State private var openedHandle: ScopedBookFileHandle?
+    @State private var isLoadingFile: Bool = true
+    @State private var loadErrorMessage: String?
+
+    @State private var currentPageNumber: Int = 1
+    @State private var scrubberPageValue: Double = 1
+    @State private var isScrubbing: Bool = false
+
+    @State private var totalPDFPages: Int = 0
+    @State private var pdfOutline: [PDFOutlineNode] = []
+    @State private var navigationRequest: ReaderPageJumpRequest?
+
+    @State private var epubArchiveData: Data?
+    @State private var epubChapters: [EPUBChapterItem] = []
+    @State private var currentChapterIndex: Int = 0
+    @State private var currentChapterHTML: String = ""
+
+    @State private var isChromeVisible: Bool = true
+    @State private var showingOutlineSheet: Bool = false
+    @State private var showingDisplayPopover: Bool = false
+    @State private var showingRelinkImporter: Bool = false
+    @State private var showingFolderLinkImporter: Bool = false
+    @State private var showingOtherBookTimerAlert: Bool = false
+    @State private var otherTimerBookTitle: String = ""
+    @State private var isUntimedReadingMode: Bool = false
+    @State private var isAutoPausedForInactivity: Bool = false
+    @State private var lastInteractionDate: Date = Date()
+    @State private var sessionClosedAlready: Bool = false
+
+    private let inactivityCheckTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+
+    public init(book: Book) {
+        self.book = book
+    }
+
+    private var theme: ReaderPaperTheme {
+        ReaderPaperTheme(rawValue: paperThemeRaw) ?? .ivory
+    }
+
+    private var pdfLayoutMode: PDFPageLayoutMode {
+        PDFPageLayoutMode(rawValue: pdfLayoutRaw) ?? .singleSwipe
+    }
+
+    private var activeFormat: BookSourceFormat {
+        openedHandle?.format ?? book.sourceFormat
+    }
+
+    private var isTrackingThisBook: Bool {
+        !isUntimedReadingMode && timerService.activeState?.bookId == book.id
+    }
+
+    private var effectiveTotalPages: Int? {
+        if activeFormat == .pdf && totalPDFPages > 0 {
+            return totalPDFPages
+        }
+        if let stored = book.totalPages, stored > 0 {
+            return stored
+        }
+        if activeFormat == .epub && !epubChapters.isEmpty {
+            return epubChapters.count
+        }
+        return nil
+    }
+
+    private var progressFraction: Double {
+        guard let total = effectiveTotalPages, total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(currentPageNumber) / Double(total)))
+    }
+
+    private var canvasBackgroundColor: Color {
+        switch theme {
+        case .ivory:
+            return Color(red: 0.984, green: 0.976, blue: 0.961)
+        case .sepia:
+            return Color(red: 0.955, green: 0.915, blue: 0.835)
+        case .twilight:
+            return Color(red: 0.08, green: 0.09, blue: 0.11)
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            canvasBackgroundColor
+                .ignoresSafeArea()
+
+            if isLoadingFile {
+                loadingStateView
+            } else if let errorMessage = loadErrorMessage {
+                missingFileRecoveryView(errorMessage: errorMessage)
+            } else if let handle = openedHandle {
+                readerDocumentCanvas(for: handle)
+            }
+
+            if isChromeVisible {
+                VStack(spacing: 0) {
+                    topReaderToolbar
+                    Spacer()
+                    if openedHandle != nil && loadErrorMessage == nil {
+                        bottomScrubberBar
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if openedHandle != nil {
+                collapsedHUDPill
+            }
+
+            if isAutoPausedForInactivity {
+                VStack {
+                    Spacer()
+                    inactivityBanner
+                        .padding(.bottom, isChromeVisible ? 110 : 32)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .preferredColorScheme(theme.isDark ? .dark : nil)
+        #if os(macOS)
+        .frame(minWidth: 920, idealWidth: 1120, minHeight: 680, idealHeight: 820)
+        #endif
+        .task {
+            await prepareReaderSession()
+        }
+        .onAppear {
+            updateIdleTimer(disabled: keepScreenAwake)
+        }
+        .onChange(of: keepScreenAwake) { _, newValue in
+            updateIdleTimer(disabled: newValue)
+        }
+        .onChange(of: currentPageNumber) { _, newPage in
+            handleLivePageChange(newPage)
+        }
+        .onReceive(inactivityCheckTimer) { now in
+            checkInactivity(now: now)
+        }
+        .onDisappear {
+            updateIdleTimer(disabled: false)
+            if !sessionClosedAlready {
+                persistAndFinalizeSessionIfNeeded()
+            }
+        }
+        .sheet(isPresented: $showingOutlineSheet) {
+            ReaderNavigationDrawerView(
+                book: book,
+                format: activeFormat,
+                pdfOutline: pdfOutline,
+                epubChapters: epubChapters,
+                currentChapterIndex: currentChapterIndex,
+                currentPage: currentPageNumber,
+                onSelectPage: { page in
+                    showingOutlineSheet = false
+                    jumpToPage(page)
+                },
+                onSelectEPUBChapter: { index in
+                    showingOutlineSheet = false
+                    openEPUBChapter(at: index)
+                },
+                onToggleBookmark: { page in
+                    book.toggleBookmark(forPage: page)
+                    book.updatedAt = Date()
+                    try? modelContext.save()
+                }
+            )
+        }
+        .fileImporter(
+            isPresented: $showingRelinkImporter,
+            allowedContentTypes: [.pdf, .epub],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let pickedURL = urls.first {
+                relinkSelectedBookFile(url: pickedURL)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingFolderLinkImporter,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folderURL = urls.first {
+                linkSharedBooksFolderAndRetry(folderURL)
+            }
+        }
+        .alert("Another Reading Timer is Running", isPresented: $showingOtherBookTimerAlert) {
+            Button("Switch Timer to This Book") {
+                switchActiveTimerToCurrentBook()
+            }
+            Button("Read Without Timing", role: .cancel) {
+                isUntimedReadingMode = true
+            }
+        } message: {
+            Text("A timer is active for \"\(otherTimerBookTitle)\". Would you like to save that session and start timing \"\(book.title)\" instead?")
+        }
+    }
+
+    // MARK: - Document Canvas
+
+    @ViewBuilder
+    private func readerDocumentCanvas(for handle: ScopedBookFileHandle) -> some View {
+        switch handle.format {
+        case .pdf:
+            ThemedPDFReaderView(
+                documentURL: handle.fileURL,
+                currentPage: $currentPageNumber,
+                navigationRequest: $navigationRequest,
+                layoutMode: pdfLayoutMode,
+                theme: theme,
+                onDocumentLoaded: { pageCount, outlineNodes in
+                    totalPDFPages = pageCount
+                    pdfOutline = outlineNodes
+                    if let resolved = ReaderTrackingHelper.resolvedTotalPages(
+                        existingTotal: book.totalPages,
+                        discoveredPDFPageCount: pageCount
+                    ), book.totalPages != resolved {
+                        book.totalPages = resolved
+                        book.updatedAt = Date()
+                        try? modelContext.save()
+                    }
+                    let clamped = min(max(1, currentPageNumber), max(1, pageCount))
+                    currentPageNumber = clamped
+                    scrubberPageValue = Double(clamped)
+                },
+                onUserInteraction: {
+                    registerUserActivity()
+                },
+                onToggleChrome: {
+                    withAnimation(BookStrideMotion.snappy) {
+                        isChromeVisible.toggle()
+                    }
+                }
+            )
+            .ignoresSafeArea()
+        case .epub, .manual:
+            EPUBReaderWebView(
+                chapterKey: "\(book.id.uuidString)_\(currentChapterIndex)",
+                htmlContent: currentChapterHTML,
+                theme: theme,
+                fontSize: epubFontSize,
+                lineHeight: epubLineHeight,
+                onTapContent: {
+                    withAnimation(BookStrideMotion.snappy) {
+                        isChromeVisible.toggle()
+                    }
+                },
+                onUserInteraction: {
+                    registerUserActivity()
+                }
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    // MARK: - Top & Bottom Chrome
+
+    private var topReaderToolbar: some View {
+        HStack(spacing: 12) {
+            Button {
+                finishAndClose()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.weight(.bold))
+                    Text("Done")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.96))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(book.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    Text(activeFormat.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                    if let total = effectiveTotalPages, total > 0 {
+                        Text("• Page \(currentPageNumber) of \(total)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(theme.isDark ? .white.opacity(0.7) : BookStrideTheme.mutedSlate)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            timerStatusPill
+
+            // Bookmark Toggle
+            Button {
+                registerUserActivity()
+                withAnimation(BookStrideMotion.snappy) {
+                    book.toggleBookmark(forPage: currentPageNumber)
+                    book.updatedAt = Date()
+                    try? modelContext.save()
+                }
+            } label: {
+                let isMarked = book.isPageBookmarked(currentPageNumber)
+                Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(isMarked ? BookStrideTheme.streakAmber : (theme.isDark ? .white : BookStrideTheme.deepCharcoal))
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .help(book.isPageBookmarked(currentPageNumber) ? "Remove Bookmark" : "Bookmark Page \(currentPageNumber)")
+            .accessibilityLabel("Toggle Page Bookmark")
+
+            // Contents & Bookmarks
+            Button {
+                registerUserActivity()
+                showingOutlineSheet = true
+            } label: {
+                Image(systemName: "list.bullet.indent")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .help("Contents & Bookmarks")
+            .accessibilityLabel("Contents and Bookmarks")
+
+            // Appearance & Layout
+            Button {
+                registerUserActivity()
+                showingDisplayPopover.toggle()
+            } label: {
+                Image(systemName: "textformat.size")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .popover(isPresented: $showingDisplayPopover, arrowEdge: .top) {
+                displaySettingsPopover
+            }
+            .help("Reader Appearance & Scroll Mode")
+            .accessibilityLabel("Reader Settings")
+
+            #if os(macOS)
+            Button {
+                withAnimation(BookStrideMotion.snappy) {
+                    isChromeVisible = false
+                }
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+                    .frame(width: 34, height: 34)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+            .help("Hide Reader Toolbars")
+            #endif
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.35)
+        }
+    }
+
+    private var timerStatusPill: some View {
+        ReaderTimerStatusPill(
+            bookId: book.id,
+            isUntimedReadingMode: isUntimedReadingMode,
+            isDarkTheme: theme.isDark,
+            onToggle: {
+                registerUserActivity()
+                if timerService.isPaused {
+                    isAutoPausedForInactivity = false
+                    timerService.resumeSession()
+                } else {
+                    timerService.pauseSession()
+                }
+            }
+        )
+    }
+
+    private var bottomScrubberBar: some View {
+        VStack(spacing: 8) {
+            if activeFormat == .epub && !epubChapters.isEmpty {
+                HStack(spacing: 12) {
+                    Button {
+                        openEPUBChapter(at: max(0, currentChapterIndex - 1))
+                    } label: {
+                        Label("Prev", systemImage: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .disabled(currentChapterIndex <= 0)
+                    .buttonStyle(.plain)
+
+                    VStack(spacing: 2) {
+                        Text(epubChapters[currentChapterIndex].title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Text("Chapter \(currentChapterIndex + 1) of \(epubChapters.count) • Est. Page \(currentPageNumber)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(theme.isDark ? .white.opacity(0.7) : BookStrideTheme.mutedSlate)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Button {
+                        openEPUBChapter(at: min(epubChapters.count - 1, currentChapterIndex + 1))
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Next")
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    .disabled(currentChapterIndex >= epubChapters.count - 1)
+                    .buttonStyle(.plain)
+                }
+            } else if let total = effectiveTotalPages, total > 1 {
+                HStack(spacing: 12) {
+                    Button {
+                        jumpToPage(max(1, currentPageNumber - 1))
+                    } label: {
+                        Image(systemName: "chevron.left.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                    .disabled(currentPageNumber <= 1)
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+
+                    Slider(
+                        value: $scrubberPageValue,
+                        in: 1...Double(total),
+                        step: 1,
+                        onEditingChanged: { editing in
+                            isScrubbing = editing
+                            registerUserActivity()
+                            if !editing {
+                                jumpToPage(Int(scrubberPageValue.rounded()))
+                            }
+                        }
+                    )
+                    .tint(BookStrideTheme.forestGreen)
+
+                    Button {
+                        jumpToPage(min(total, currentPageNumber + 1))
+                    } label: {
+                        Image(systemName: "chevron.right.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                    .disabled(currentPageNumber >= total)
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.92))
+                }
+
+                HStack {
+                    let displayPage = isScrubbing ? Int(scrubberPageValue.rounded()) : currentPageNumber
+                    Text("Page \(displayPage) of \(total)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundColor(theme.isDark ? .white.opacity(0.85) : BookStrideTheme.deepCharcoal)
+                    Spacer()
+                    Text("\(Int((Double(displayPage) / Double(total) * 100).rounded()))% complete")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider().opacity(0.35)
+        }
+    }
+
+    private var collapsedHUDPill: some View {
+        VStack {
+            HStack {
+                Spacer()
+                HStack(spacing: 10) {
+                    ReaderCollapsedHUDTimerText(
+                        bookId: book.id,
+                        isUntimedReadingMode: isUntimedReadingMode
+                    )
+
+                    Text("p. \(currentPageNumber)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+
+                    Button {
+                        withAnimation(BookStrideMotion.snappy) {
+                            isChromeVisible = true
+                        }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show Reader Controls")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+                .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
+                .padding(.top, 12)
+                .padding(.trailing, 16)
+            }
+            Spacer()
+        }
+    }
+
+    private var inactivityBanner: some View {
+        Button {
+            registerUserActivity()
+            isAutoPausedForInactivity = false
+            timerService.resumeSession()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "pause.circle.fill")
+                    .foregroundColor(BookStrideTheme.streakAmber)
+                Text("Timer paused after 5m idle • Tap to Resume")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.deepCharcoal)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.regularMaterial)
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Appearance Popover
+
+    private var displaySettingsPopover: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Reader Appearance")
+                .font(.headline)
+                .foregroundColor(BookStrideTheme.deepCharcoal)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Paper Theme")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(BookStrideTheme.mutedSlate)
+
+                HStack(spacing: 10) {
+                    ForEach(ReaderPaperTheme.allCases) { option in
+                        Button {
+                            paperThemeRaw = option.rawValue
+                        } label: {
+                            VStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(swatchColor(for: option))
+                                    .frame(width: 58, height: 38)
+                                    .overlay(
+                                        Image(systemName: option.iconName)
+                                            .font(.caption)
+                                            .foregroundColor(option.isDark ? .white : BookStrideTheme.deepCharcoal)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(theme == option ? BookStrideTheme.forestGreen : BookStrideTheme.borderLight, lineWidth: theme == option ? 2.5 : 1)
+                                    )
+                                Text(option.displayName)
+                                    .font(.caption2.weight(theme == option ? .semibold : .regular))
+                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if activeFormat == .pdf {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("PDF Page Navigation")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.mutedSlate)
+
+                    Picker("Layout", selection: $pdfLayoutRaw) {
+                        ForEach(PDFPageLayoutMode.allCases) { mode in
+                            Label(mode.displayName, systemImage: mode.iconName)
+                                .tag(mode.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Font Size")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                        Spacer()
+                        Text("\(Int(epubFontSize)) pt")
+                            .font(.caption.monospacedDigit())
+                        Stepper("", value: $epubFontSize, in: 14...32, step: 1)
+                            .labelsHidden()
+                    }
+
+                    HStack {
+                        Text("Line Spacing")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                        Spacer()
+                        Text(String(format: "%.2fx", epubLineHeight))
+                            .font(.caption.monospacedDigit())
+                        Stepper("", value: $epubLineHeight, in: 1.25...2.2, step: 0.1)
+                            .labelsHidden()
+                    }
+                }
+            }
+
+            Divider()
+
+            Toggle(isOn: $keepScreenAwake) {
+                Label("Keep Screen Awake", systemImage: "sun.max")
+                    .font(.subheadline)
+            }
+            .tint(BookStrideTheme.forestGreen)
+        }
+        .padding(18)
+        .frame(width: 280)
+    }
+
+    private func swatchColor(for option: ReaderPaperTheme) -> Color {
+        switch option {
+        case .ivory: return Color(red: 0.984, green: 0.976, blue: 0.961)
+        case .sepia: return Color(red: 0.955, green: 0.915, blue: 0.835)
+        case .twilight: return Color(red: 0.13, green: 0.14, blue: 0.18)
+        }
+    }
+
+    // MARK: - Loading & Missing File Recovery
+
+    private var loadingStateView: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Opening \"\(book.title)\"...")
+                .font(.headline)
+                .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+            if let fileName = book.importedFileName {
+                Text(fileName)
+                    .font(.caption)
+                    .foregroundColor(theme.isDark ? .white.opacity(0.65) : BookStrideTheme.mutedSlate)
+            }
+        }
+        .padding(32)
+    }
+
+    private func missingFileRecoveryView(errorMessage: String) -> some View {
+        VStack(spacing: 18) {
+            Image(systemName: "doc.questionmark.fill")
+                .font(.system(size: 44))
+                .foregroundColor(BookStrideTheme.forestGreen)
+
+            Text("Locate Book File on This Device")
+                .font(.system(.title3, design: .serif, weight: .bold))
+                .foregroundColor(theme.isDark ? .white : BookStrideTheme.deepCharcoal)
+
+            Text(errorMessage)
+                .font(.subheadline)
+                .foregroundColor(theme.isDark ? .white.opacity(0.75) : BookStrideTheme.mutedSlate)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: 12) {
+                Button {
+                    showingRelinkImporter = true
+                } label: {
+                    Label("Locate PDF / EPUB", systemImage: "doc.badge.plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(TactileCardButtonStyle())
+
+                if !fileBookmarkService.isBooksFolderLinked {
+                    Button {
+                        showingFolderLinkImporter = true
+                    } label: {
+                        Label("Link Books Folder", systemImage: "folder.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(BookStrideTheme.forestGreen.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(TactileCardButtonStyle())
+                }
+            }
+        }
+        .padding(32)
+    }
+
+    // MARK: - Reader Setup, Tracking & Saving
+
+    private func prepareReaderSession() async {
+        currentPageNumber = max(1, book.currentPage ?? 1)
+        scrubberPageValue = Double(currentPageNumber)
+        lastInteractionDate = Date()
+
+        startOrAttachReadingTimer()
+        await openBookDocument()
+    }
+
+    private func openBookDocument() async {
+        isLoadingFile = true
+        loadErrorMessage = nil
+
+        do {
+            let handle = try await fileBookmarkService.openBookFileAsync(
+                bookId: book.id,
+                importedFileName: book.importedFileName,
+                fallbackFormat: book.sourceFormat
+            )
+            self.openedHandle = handle
+
+            if handle.format == .epub {
+                let fileURL = handle.fileURL
+                let archiveData = try await Task.detached(priority: .userInitiated) {
+                    try BookFileBookmarkService.coordinatedReadFileData(from: fileURL)
+                }.value
+                let chapters = BookImportService.parseEPUBChapters(from: archiveData)
+                guard !chapters.isEmpty else {
+                    self.loadErrorMessage = "No readable XHTML chapters were found inside this EPUB archive (it may be DRM-protected)."
+                    self.isLoadingFile = false
+                    return
+                }
+                self.epubArchiveData = archiveData
+                self.epubChapters = chapters
+                let startChapterIdx = ReaderTrackingHelper.epubChapterIndex(
+                    forOneBasedPage: book.currentPage,
+                    chapterCount: chapters.count,
+                    totalBookPages: book.totalPages
+                )
+                loadEPUBChapterContent(at: startChapterIdx, syncBookPage: false)
+            }
+
+            isLoadingFile = false
+        } catch {
+            loadErrorMessage = error.localizedDescription
+            isLoadingFile = false
+        }
+    }
+
+    private func startOrAttachReadingTimer() {
+        if let active = timerService.activeState {
+            if active.bookId == book.id {
+                if active.isPaused {
+                    timerService.resumeSession()
+                }
+            } else {
+                otherTimerBookTitle = active.bookTitle
+                showingOtherBookTimerAlert = true
+            }
+        } else {
+            startFreshTimerForCurrentBook()
+        }
+    }
+
+    private func startFreshTimerForCurrentBook() {
+        let started = timerService.startSession(
+            bookId: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            coverColorHex: book.coverColorHex,
+            startPage: currentPageNumber
+        )
+        if started && book.status == .wantToRead {
+            book.status = .currentlyReading
+            if book.startDate == nil {
+                book.startDate = Date()
+            }
+            book.updatedAt = Date()
+            try? modelContext.save()
+        }
+    }
+
+    private func switchActiveTimerToCurrentBook() {
+        if let snapshot = timerService.finishSession(notes: nil) {
+            persistCompletedSessionSnapshot(snapshot)
+        }
+        isUntimedReadingMode = false
+        startFreshTimerForCurrentBook()
+    }
+
+    private func registerUserActivity() {
+        lastInteractionDate = Date()
+        if isAutoPausedForInactivity {
+            isAutoPausedForInactivity = false
+            if isTrackingThisBook && timerService.isPaused {
+                timerService.resumeSession()
+            }
+        }
+    }
+
+    private func checkInactivity(now: Date) {
+        guard isTrackingThisBook,
+              timerService.isRunning,
+              !timerService.isPaused else {
+            return
+        }
+        if ReaderTrackingHelper.shouldPauseForInactivity(lastInteraction: lastInteractionDate, now: now) {
+            timerService.pauseSession(now: now)
+            isAutoPausedForInactivity = true
+        }
+    }
+
+    private func handleLivePageChange(_ newPage: Int) {
+        if !isScrubbing {
+            scrubberPageValue = Double(newPage)
+        }
+        if book.currentPage != newPage {
+            book.currentPage = newPage
+            book.updatedAt = Date()
+            try? modelContext.save()
+        }
+    }
+
+    private func jumpToPage(_ targetPage: Int) {
+        registerUserActivity()
+        if activeFormat == .epub && !epubChapters.isEmpty {
+            let idx = ReaderTrackingHelper.epubChapterIndex(
+                forOneBasedPage: targetPage,
+                chapterCount: epubChapters.count,
+                totalBookPages: book.totalPages
+            )
+            openEPUBChapter(at: idx)
+            return
+        }
+
+        let maxAllowed = max(1, effectiveTotalPages ?? targetPage)
+        let clamped = max(1, min(maxAllowed, targetPage))
+        currentPageNumber = clamped
+        scrubberPageValue = Double(clamped)
+        navigationRequest = ReaderPageJumpRequest(page: clamped)
+    }
+
+    private func openEPUBChapter(at index: Int) {
+        registerUserActivity()
+        loadEPUBChapterContent(at: index, syncBookPage: true)
+    }
+
+    private func loadEPUBChapterContent(at index: Int, syncBookPage: Bool) {
+        guard let archiveData = epubArchiveData,
+              !epubChapters.isEmpty else {
+            return
+        }
+        let clampedIndex = max(0, min(epubChapters.count - 1, index))
+        currentChapterIndex = clampedIndex
+        let chapter = epubChapters[clampedIndex]
+        if let html = BookImportService.extractEPUBChapterHTML(
+            entryPath: chapter.entryPath,
+            from: archiveData
+        ) {
+            currentChapterHTML = html
+        } else {
+            currentChapterHTML = "<p>Unable to extract chapter content.</p>"
+        }
+
+        if syncBookPage {
+            let estimated = ReaderTrackingHelper.epubPageEstimate(
+                chapterIndex: clampedIndex,
+                chapterCount: epubChapters.count,
+                totalBookPages: book.totalPages
+            )
+            currentPageNumber = estimated
+            scrubberPageValue = Double(estimated)
+        }
+    }
+
+    private func relinkSelectedBookFile(url: URL) {
+        do {
+            try fileBookmarkService.saveFileURL(url, for: book.id)
+            book.importedFileName = url.lastPathComponent
+            if url.pathExtension.lowercased() == "pdf" {
+                book.sourceFormat = .pdf
+                book.coverIcon = BookSourceFormat.pdf.iconName
+            } else if url.pathExtension.lowercased() == "epub" {
+                book.sourceFormat = .epub
+                book.coverIcon = BookSourceFormat.epub.iconName
+            }
+            book.updatedAt = Date()
+            try? modelContext.save()
+            Task {
+                await openBookDocument()
+            }
+        } catch {
+            loadErrorMessage = "Could not link \"\(url.lastPathComponent)\": \(error.localizedDescription)"
+        }
+    }
+
+    private func linkSharedBooksFolderAndRetry(_ folderURL: URL) {
+        do {
+            try fileBookmarkService.linkBooksFolder(url: folderURL)
+            Task {
+                await openBookDocument()
+            }
+        } catch {
+            loadErrorMessage = "Could not link folder \"\(folderURL.lastPathComponent)\": \(error.localizedDescription)"
+        }
+    }
+
+    private func finishAndClose() {
+        persistAndFinalizeSessionIfNeeded()
+        dismiss()
+    }
+
+    private func persistAndFinalizeSessionIfNeeded() {
+        guard !sessionClosedAlready else { return }
+        sessionClosedAlready = true
+
+        book.currentPage = currentPageNumber
+        book.updatedAt = Date()
+
+        if isTrackingThisBook, timerService.activeState?.bookId == book.id {
+            timerService.recalculateElapsed()
+            let elapsed = timerService.currentElapsedSeconds
+            if elapsed >= 10,
+               let snapshot = timerService.finishSession(endPage: currentPageNumber, notes: nil) {
+                persistCompletedSessionSnapshot(snapshot, knownBook: book)
+            } else {
+                timerService.cancelSession()
+                saveBookProgressAndSync()
+            }
+        } else {
+            saveBookProgressAndSync()
+        }
+    }
+
+    private func saveBookProgressAndSync() {
+        if let total = effectiveTotalPages, total > 0, currentPageNumber >= total {
+            book.status = .finished
+            if book.finishDate == nil {
+                book.finishDate = Date()
+            }
+        }
+        try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
+        IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
+        SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+    }
+
+    private func persistCompletedSessionSnapshot(
+        _ snapshot: CompletedSessionSnapshot,
+        knownBook: Book? = nil
+    ) {
+        let resolvedBook: Book?
+        if let knownBook {
+            resolvedBook = knownBook
+        } else if let targetId = snapshot.bookId {
+            let descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.id == targetId })
+            resolvedBook = try? modelContext.fetch(descriptor).first
+        } else {
+            resolvedBook = nil
+        }
+
+        let session = ReadingSession(
+            id: snapshot.id,
+            book: resolvedBook,
+            startedAt: snapshot.startedAt,
+            endedAt: snapshot.endedAt,
+            status: .completed,
+            accumulatedActiveSeconds: snapshot.accumulatedActiveSeconds,
+            lastResumedAt: nil,
+            lastPausedAt: nil,
+            pausedDurationSeconds: snapshot.pausedDurationSeconds,
+            startPage: snapshot.startPage,
+            endPage: snapshot.endPage,
+            notes: snapshot.notes
+        )
+        modelContext.insert(session)
+
+        if let sessionBook = resolvedBook, let end = snapshot.endPage, end > 0 {
+            sessionBook.currentPage = end
+            if let total = sessionBook.totalPages, total > 0, end >= total {
+                sessionBook.status = .finished
+                if sessionBook.finishDate == nil {
+                    sessionBook.finishDate = Date()
+                }
+            } else if sessionBook.status == .wantToRead {
+                sessionBook.status = .currentlyReading
+                if sessionBook.startDate == nil {
+                    sessionBook.startDate = Date()
+                }
+            }
+            sessionBook.updatedAt = Date()
+        }
+
+        try? modelContext.save()
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
+        IncomingShareProcessor.syncTodayProgressSnapshot(in: modelContext)
+        SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+    }
+
+    private func updateIdleTimer(disabled: Bool) {
+        #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = disabled
+        #endif
+    }
+}
+
+// MARK: - Contents & Bookmarks Sheet
+
+private struct ReaderNavigationDrawerView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let book: Book
+    let format: BookSourceFormat
+    let pdfOutline: [PDFOutlineNode]
+    let epubChapters: [EPUBChapterItem]
+    let currentChapterIndex: Int
+    let currentPage: Int
+    let onSelectPage: (Int) -> Void
+    let onSelectEPUBChapter: (Int) -> Void
+    let onToggleBookmark: (Int) -> Void
+
+    @State private var selectedSegment: Int = 0
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Section", selection: $selectedSegment) {
+                    Text("Contents").tag(0)
+                    Text("Bookmarks (\(book.bookmarkedPages.count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if selectedSegment == 0 {
+                    contentsList
+                } else {
+                    bookmarksList
+                }
+            }
+            .navigationTitle(book.title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Close") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, idealWidth: 480, minHeight: 460)
+        #endif
+    }
+
+    @ViewBuilder
+    private var contentsList: some View {
+        if format == .epub {
+            if epubChapters.isEmpty {
+                emptyDrawerState(
+                    icon: "list.bullet",
+                    title: "No Chapters Indexed",
+                    subtitle: "Use the bottom controls to move through the book."
+                )
+            } else {
+                List {
+                    ForEach(Array(epubChapters.enumerated()), id: \.element.id) { index, chapter in
+                        Button {
+                            onSelectEPUBChapter(index)
+                        } label: {
+                            HStack {
+                                Text(chapter.title)
+                                    .foregroundColor(index == currentChapterIndex ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                                    .fontWeight(index == currentChapterIndex ? .semibold : .regular)
+                                Spacer()
+                                if index == currentChapterIndex {
+                                    Image(systemName: "book.pages.fill")
+                                        .foregroundColor(BookStrideTheme.forestGreen)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        } else if pdfOutline.isEmpty {
+            emptyDrawerState(
+                icon: "doc.text.magnifyingglass",
+                title: "No PDF Table of Contents",
+                subtitle: "This PDF has no embedded outline. Use the page slider or add 1-tap bookmarks as you read."
+            )
+        } else {
+            List {
+                ForEach(pdfOutline) { node in
+                    Button {
+                        onSelectPage(node.pageNumber)
+                    } label: {
+                        HStack {
+                            Text(node.title)
+                                .foregroundColor(node.pageNumber == currentPage ? BookStrideTheme.forestGreen : BookStrideTheme.deepCharcoal)
+                                .fontWeight(node.depth == 0 ? .semibold : .regular)
+                                .padding(.leading, CGFloat(node.depth * 14))
+                            Spacer()
+                            Text("p. \(node.pageNumber)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(BookStrideTheme.mutedSlate)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bookmarksList: some View {
+        let pages = book.bookmarkedPages
+        if pages.isEmpty {
+            emptyDrawerState(
+                icon: "bookmark",
+                title: "No Bookmarked Pages Yet",
+                subtitle: "Tap the bookmark ribbon icon in the top bar while reading to save any page with 1 tap."
+            )
+        } else {
+            List {
+                ForEach(pages, id: \.self) { page in
+                    HStack {
+                        Button {
+                            onSelectPage(page)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bookmark.fill")
+                                    .foregroundColor(BookStrideTheme.streakAmber)
+                                Text("Page \(page)")
+                                    .font(.body.monospacedDigit().weight(.medium))
+                                    .foregroundColor(BookStrideTheme.deepCharcoal)
+                                Spacer()
+                                if page == currentPage {
+                                    Text("Current")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(BookStrideTheme.forestGreen)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            onToggleBookmark(page)
+                        } label: {
+                            Label("Remove", systemImage: "bookmark.slash")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func emptyDrawerState(icon: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: icon)
+                .font(.system(size: 36))
+                .foregroundColor(BookStrideTheme.mutedSlate.opacity(0.6))
+            Text(title)
+                .font(.headline)
+                .foregroundColor(BookStrideTheme.deepCharcoal)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundColor(BookStrideTheme.mutedSlate)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Spacer()
+        }
+    }
+}
+
+private struct ReaderTimerStatusPill: View {
+    @ObservedObject private var timerService = ReadingTimerService.shared
+
+    let bookId: UUID
+    let isUntimedReadingMode: Bool
+    let isDarkTheme: Bool
+    let onToggle: () -> Void
+
+    private var isTrackingBook: Bool {
+        !isUntimedReadingMode && timerService.activeState?.bookId == bookId
+    }
+
+    var body: some View {
+        if isTrackingBook {
+            Button(action: onToggle) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                        .frame(width: 7, height: 7)
+                    Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundColor(isDarkTheme ? .white : BookStrideTheme.deepCharcoal)
+                    Image(systemName: timerService.isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(BookStrideTheme.forestGreen.opacity(0.14))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(TactileCardButtonStyle(pressedScale: 0.95))
+            .help(timerService.isPaused ? "Resume Timer" : "Pause Timer")
+        } else {
+            Text("Untimed")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(isDarkTheme ? .white.opacity(0.65) : BookStrideTheme.mutedSlate)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+        }
+    }
+}
+
+private struct ReaderCollapsedHUDTimerText: View {
+    @ObservedObject private var timerService = ReadingTimerService.shared
+
+    let bookId: UUID
+    let isUntimedReadingMode: Bool
+
+    var body: some View {
+        if !isUntimedReadingMode && timerService.activeState?.bookId == bookId {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(timerService.isPaused ? BookStrideTheme.streakAmber : BookStrideTheme.forestGreen)
+                    .frame(width: 6, height: 6)
+                Text(Formatters.formatDuration(seconds: timerService.currentElapsedSeconds, style: .timer))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+            }
+        }
+    }
+}

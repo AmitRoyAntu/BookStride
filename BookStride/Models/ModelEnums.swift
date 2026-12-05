@@ -7,7 +7,7 @@
 
 import Foundation
 
-public enum ReadingStatus: String, Codable, CaseIterable, Identifiable {
+public enum ReadingStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     case currentlyReading = "Currently Reading"
     case wantToRead = "Want to Read"
     case finished = "Finished"
@@ -25,7 +25,7 @@ public enum ReadingStatus: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-public enum SessionStatus: String, Codable, CaseIterable, Identifiable {
+public enum SessionStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     case active = "Active"
     case paused = "Paused"
     case completed = "Completed"
@@ -34,7 +34,7 @@ public enum SessionStatus: String, Codable, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
-public enum JournalEntryType: String, Codable, CaseIterable, Identifiable {
+public enum JournalEntryType: String, Codable, CaseIterable, Identifiable, Sendable {
     case note = "Note"
     case quote = "Quote"
     case reflection = "Reflection"
@@ -52,12 +52,13 @@ public enum JournalEntryType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-public enum BookSourceFormat: String, Codable, CaseIterable, Identifiable {
+public enum BookSourceFormat: String, Codable, CaseIterable, Identifiable, Sendable {
     case manual = "Manual"
     case epub = "EPUB"
     case pdf = "PDF"
     
     public var id: String { rawValue }
+    public var displayName: String { rawValue }
     
     public var iconName: String {
         switch self {
@@ -69,7 +70,7 @@ public enum BookSourceFormat: String, Codable, CaseIterable, Identifiable {
 }
 
 /// Tap-only preset shelf tags requiring zero keyboard input.
-public enum BookTag: String, Codable, CaseIterable, Identifiable {
+public enum BookTag: String, Codable, CaseIterable, Identifiable, Sendable {
     case bengali = "Bengali"
     case fiction = "Fiction"
     case nonFiction = "Non-Fiction"

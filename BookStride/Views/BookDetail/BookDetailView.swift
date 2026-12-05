@@ -8,11 +8,13 @@
 import SwiftUI
 import SwiftData
 import Charts
+import UniformTypeIdentifiers
 
 public struct BookDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var timerService = ReadingTimerService.shared
+    @ObservedObject private var fileBookmarkService = BookFileBookmarkService.shared
     
     @Bindable var book: Book
     @Query private var goals: [ReadingGoal]
@@ -24,6 +26,10 @@ public struct BookDetailView: View {
     @State private var showingAddJournalSheet: Bool = false
     @State private var defaultJournalType: JournalEntryType = .note
     @State private var showingActiveSession: Bool = false
+    @State private var showingBookReader: Bool = false
+    @State private var showingFileLinkPicker: Bool = false
+    @State private var fileLinkErrorMessage: String? = nil
+    @State private var showingFileLinkErrorAlert: Bool = false
     @State private var showingDeleteAlert: Bool = false
     @State private var showingConflictAlert: Bool = false
     @State private var showingAppleBooksLinkSheet: Bool = false
@@ -307,6 +313,27 @@ public struct BookDetailView: View {
         } message: {
             Text(markdownExportMessage ?? "")
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showingBookReader) {
+            BookReaderContainerView(book: book)
+        }
+        #else
+        .sheet(isPresented: $showingBookReader) {
+            BookReaderContainerView(book: book)
+        }
+        #endif
+        .fileImporter(
+            isPresented: $showingFileLinkPicker,
+            allowedContentTypes: [.pdf, .epub],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFileAttachmentSelection(result)
+        }
+        .alert("Link File Failed", isPresented: $showingFileLinkErrorAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(fileLinkErrorMessage ?? "Could not link PDF/EPUB file.")
+        }
     }
     
     // MARK: - Subviews
@@ -480,45 +507,162 @@ public struct BookDetailView: View {
         .help("Tap a star to rate this book")
     }
     
+    private var isReaderAvailableForBook: Bool {
+        book.sourceFormat == .pdf
+            || book.sourceFormat == .epub
+            || book.importedFileName != nil
+            || fileBookmarkService.hasDirectBookmark(for: book.id)
+    }
+
+    private func handleFileAttachmentSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            do {
+                let metadata = try BookImportService.extractMetadata(from: url)
+                if let bookmark = metadata.sourceBookmarkData {
+                    fileBookmarkService.saveBookmarkData(bookmark, for: book.id)
+                } else {
+                    try fileBookmarkService.saveFileURL(url, for: book.id)
+                }
+                book.importedFileName = metadata.fileName
+                book.sourceFormat = metadata.format
+                book.coverIcon = metadata.format.iconName
+                if book.totalPages == nil, let pages = metadata.totalPages, pages > 0 {
+                    book.totalPages = pages
+                }
+                if book.coverImageData == nil, let cover = metadata.coverImageData {
+                    book.coverImageData = cover
+                }
+                book.updatedAt = Date()
+                try? modelContext.save()
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+                showingBookReader = true
+            } catch {
+                fileLinkErrorMessage = error.localizedDescription
+                showingFileLinkErrorAlert = true
+            }
+        case .failure(let error):
+            fileLinkErrorMessage = error.localizedDescription
+            showingFileLinkErrorAlert = true
+        }
+    }
+
     private var actionControls: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                // Start Reading Button
-                Button {
-                    if timerService.activeState?.bookId == book.id {
-                        showingActiveSession = true
-                    } else {
-                        let success = timerService.startSession(
-                            bookId: book.id,
-                            bookTitle: book.title,
-                            bookAuthor: book.author,
-                            coverColorHex: book.coverColorHex,
-                            startPage: book.currentPage
-                        )
-                        if success {
+                if isReaderAvailableForBook {
+                    Button {
+                        showingBookReader = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "book.pages.fill")
+                            Text(book.sourceFormat == .manual ? "Read Book" : "Read \(book.sourceFormat.displayName)")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .background(BookStrideTheme.forestGreen)
+                        .cornerRadius(12)
+                        .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
+                    }
+                    .buttonStyle(TactileCardButtonStyle())
+                    .bookStrideInteractiveHover(lift: -2)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Button {
+                        if timerService.activeState?.bookId == book.id {
                             showingActiveSession = true
                         } else {
-                            showingConflictAlert = true
+                            let success = timerService.startSession(
+                                bookId: book.id,
+                                bookTitle: book.title,
+                                bookAuthor: book.author,
+                                coverColorHex: book.coverColorHex,
+                                startPage: book.currentPage
+                            )
+                            if success {
+                                showingActiveSession = true
+                            } else {
+                                showingConflictAlert = true
+                            }
                         }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: timerService.activeState?.bookId == book.id ? "hourglass" : "stopwatch")
+                            Text(timerService.activeState?.bookId == book.id ? "Active Timer" : "Timer Only")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.callout.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .BookStrideSurface(.standard, cornerRadius: 12)
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: timerService.activeState?.bookId == book.id ? "hourglass" : "play.circle.fill")
-                        Text(timerService.activeState?.bookId == book.id ? "View Active Session" : "Start Reading")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                    .buttonStyle(TactileCardButtonStyle())
+                    .bookStrideInteractiveHover(lift: -2)
+                    .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    // Start Reading Button
+                    Button {
+                        if timerService.activeState?.bookId == book.id {
+                            showingActiveSession = true
+                        } else {
+                            let success = timerService.startSession(
+                                bookId: book.id,
+                                bookTitle: book.title,
+                                bookAuthor: book.author,
+                                coverColorHex: book.coverColorHex,
+                                startPage: book.currentPage
+                            )
+                            if success {
+                                showingActiveSession = true
+                            } else {
+                                showingConflictAlert = true
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: timerService.activeState?.bookId == book.id ? "hourglass" : "play.circle.fill")
+                            Text(timerService.activeState?.bookId == book.id ? "View Active Session" : "Start Reading")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
+                        .background(BookStrideTheme.forestGreen)
+                        .cornerRadius(12)
+                        .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
                     }
-                    .font(.headline)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 14)
-                    .background(BookStrideTheme.forestGreen)
-                    .cornerRadius(12)
-                    .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
+                    .buttonStyle(TactileCardButtonStyle())
+                    .bookStrideInteractiveHover(lift: -2)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Button {
+                        showingFileLinkPicker = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.badge.plus")
+                            Text("Link PDF/EPUB")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .font(.callout.weight(.medium))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .BookStrideSurface(.standard, cornerRadius: 12)
+                    }
+                    .buttonStyle(TactileCardButtonStyle())
+                    .bookStrideInteractiveHover(lift: -2)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(TactileCardButtonStyle())
-                .bookStrideInteractiveHover(lift: -2)
-                .fixedSize(horizontal: true, vertical: false)
                 
                 // Update Page Button
                 Button {

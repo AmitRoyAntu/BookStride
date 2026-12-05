@@ -33,6 +33,7 @@ public struct TodayDashboardView: View {
     @State private var showingImportErrorAlert: Bool = false
     @State private var milestoneBanner: (title: String, subtitle: String, icon: String)? = nil
     @State private var didCelebrateDailyGoalToday: Bool = false
+    @State private var bookForReader: Book? = nil
     
     // Motivational quotes rotation
     private let motivationalQuotes = [
@@ -245,6 +246,12 @@ public struct TodayDashboardView: View {
                                     },
                                     onPickAnotherBook: {
                                         showingBookPicker = true
+                                    },
+                                    canOpenReader: { book in
+                                        canOpenBuiltInReader(for: book)
+                                    },
+                                    onOpenReader: { book in
+                                        bookForReader = book
                                     }
                                 )
                                 .frame(maxWidth: .infinity)
@@ -298,6 +305,12 @@ public struct TodayDashboardView: View {
                                 },
                                 onPickAnotherBook: {
                                     showingBookPicker = true
+                                },
+                                canOpenReader: { book in
+                                    canOpenBuiltInReader(for: book)
+                                },
+                                onOpenReader: { book in
+                                    bookForReader = book
                                 }
                             )
                             
@@ -414,6 +427,15 @@ public struct TodayDashboardView: View {
         .sheet(item: $importedMetadataToReview) { metadata in
             ImportBookReviewSheet(metadata: metadata)
         }
+        #if os(iOS)
+        .fullScreenCover(item: $bookForReader) { book in
+            BookReaderContainerView(book: book)
+        }
+        #else
+        .sheet(item: $bookForReader) { book in
+            BookReaderContainerView(book: book)
+        }
+        #endif
         .alert("Import Failed", isPresented: $showingImportErrorAlert) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -978,6 +1000,13 @@ public struct TodayDashboardView: View {
     }
     
     // MARK: - Handlers
+    
+    private func canOpenBuiltInReader(for book: Book) -> Bool {
+        book.sourceFormat == .pdf
+            || book.sourceFormat == .epub
+            || book.importedFileName != nil
+            || BookFileBookmarkService.shared.hasDirectBookmark(for: book.id)
+    }
     
     private func startNewSession(book: Book?, startPage: Int?) {
         let title = book?.title ?? "Reading Session"

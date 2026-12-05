@@ -177,10 +177,14 @@ public struct BookCardView: View {
         }
         .contextMenu {
             if let onStartReading {
+                let isFileBacked = book.sourceFormat == .pdf || book.sourceFormat == .epub || book.importedFileName != nil
                 Button {
                     onStartReading()
                 } label: {
-                    Label("Start Reading Session", systemImage: "play.circle")
+                    Label(
+                        isFileBacked ? "Read \(book.sourceFormat == .manual ? "Book" : book.sourceFormat.displayName)" : "Start Reading Session",
+                        systemImage: isFileBacked ? "book.pages.fill" : "play.circle"
+                    )
                 }
             }
             

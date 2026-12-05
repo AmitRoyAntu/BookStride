@@ -108,6 +108,11 @@
 		A1000121 /* AnimatedSegmentedPillBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000104 /* AnimatedSegmentedPillBar.swift */; };
 		A1000122 /* SharedBackupFolderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000105 /* SharedBackupFolderService.swift */; };
 		A1000123 /* SwiftDataBackupCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000106 /* SwiftDataBackupCoordinator.swift */; };
+		A1000124 /* BookFileBookmarkService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000107 /* BookFileBookmarkService.swift */; };
+		A1000125 /* ReaderPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000108 /* ReaderPreferences.swift */; };
+		A1000126 /* PDFKitReaderRepresentable.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000109 /* PDFKitReaderRepresentable.swift */; };
+		A1000127 /* EPUBReaderWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000110 /* EPUBReaderWebView.swift */; };
+		A1000128 /* BookReaderContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000111 /* BookReaderContainerView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -231,6 +236,11 @@
 		B1000104 /* AnimatedSegmentedPillBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedSegmentedPillBar.swift; sourceTree = "<group>"; };
 		B1000105 /* SharedBackupFolderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedBackupFolderService.swift; sourceTree = "<group>"; };
 		B1000106 /* SwiftDataBackupCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftDataBackupCoordinator.swift; sourceTree = "<group>"; };
+		B1000107 /* BookFileBookmarkService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookFileBookmarkService.swift; sourceTree = "<group>"; };
+		B1000108 /* ReaderPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPreferences.swift; sourceTree = "<group>"; };
+		B1000109 /* PDFKitReaderRepresentable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFKitReaderRepresentable.swift; sourceTree = "<group>"; };
+		B1000110 /* EPUBReaderWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EPUBReaderWebView.swift; sourceTree = "<group>"; };
+		B1000111 /* BookReaderContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookReaderContainerView.swift; sourceTree = "<group>"; };
 		C1000001 /* BookStride.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookStride.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000002 /* BookStrideWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1000004 /* BookStrideShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BookStrideShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -338,6 +348,8 @@
 				B1000098 /* CoverImageOptimizer.swift */,
 				B1000105 /* SharedBackupFolderService.swift */,
 				B1000106 /* SwiftDataBackupCoordinator.swift */,
+				B1000107 /* BookFileBookmarkService.swift */,
+				B1000108 /* ReaderPreferences.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -368,6 +380,7 @@
 				E1000016 /* Journal */,
 				E1000017 /* Settings */,
 				E1000018 /* Components */,
+				E1000021 /* Reader */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -508,6 +521,16 @@
 				B1000090 /* BookStrideShareExtension.entitlements */,
 			);
 			path = ShareExtension;
+			sourceTree = "<group>";
+		};
+		E1000021 /* Reader */ = {
+			isa = PBXGroup;
+			children = (
+				B1000109 /* PDFKitReaderRepresentable.swift */,
+				B1000110 /* EPUBReaderWebView.swift */,
+				B1000111 /* BookReaderContainerView.swift */,
+			);
+			path = Reader;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -718,6 +741,11 @@
 				A1000121 /* AnimatedSegmentedPillBar.swift in Sources */,
 				A1000122 /* SharedBackupFolderService.swift in Sources */,
 				A1000123 /* SwiftDataBackupCoordinator.swift in Sources */,
+				A1000124 /* BookFileBookmarkService.swift in Sources */,
+				A1000125 /* ReaderPreferences.swift in Sources */,
+				A1000126 /* PDFKitReaderRepresentable.swift in Sources */,
+				A1000127 /* EPUBReaderWebView.swift in Sources */,
+				A1000128 /* BookReaderContainerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

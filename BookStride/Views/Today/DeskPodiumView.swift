@@ -19,6 +19,8 @@ public struct DeskPodiumView: View {
     public var onStartOrResumeSession: (Book) -> Void
     public var onStartUpNextBook: (Book) -> Void
     public var onPickAnotherBook: () -> Void
+    public var canOpenReader: ((Book) -> Bool)? = nil
+    public var onOpenReader: ((Book) -> Void)? = nil
     
     @State private var selectedIndex: Int = 0
     @State private var breathingAura: Bool = false
@@ -33,7 +35,9 @@ public struct DeskPodiumView: View {
         onQuickPageDelta: @escaping (Book, Int) -> Void,
         onStartOrResumeSession: @escaping (Book) -> Void,
         onStartUpNextBook: @escaping (Book) -> Void,
-        onPickAnotherBook: @escaping () -> Void
+        onPickAnotherBook: @escaping () -> Void,
+        canOpenReader: ((Book) -> Bool)? = nil,
+        onOpenReader: ((Book) -> Void)? = nil
     ) {
         self.currentlyReadingBooks = currentlyReadingBooks
         self.upNextBook = upNextBook
@@ -45,6 +49,8 @@ public struct DeskPodiumView: View {
         self.onStartOrResumeSession = onStartOrResumeSession
         self.onStartUpNextBook = onStartUpNextBook
         self.onPickAnotherBook = onPickAnotherBook
+        self.canOpenReader = canOpenReader
+        self.onOpenReader = onOpenReader
     }
     
     private var featuredBook: Book? {
@@ -363,22 +369,56 @@ public struct DeskPodiumView: View {
             
             // Action Row
             HStack(spacing: 10) {
-                Button {
-                    onStartOrResumeSession(book)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: isBookActiveTimer ? "timer" : "play.fill")
-                        Text(isBookActiveTimer ? "Open Active Timer" : "Start Reading")
+                if let onOpenReader, canOpenReader?(book) == true {
+                    Button {
+                        onOpenReader(book)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "book.pages.fill")
+                            Text(book.sourceFormat == .manual ? "Read Book" : "Read \(book.sourceFormat.displayName)")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 11)
-                    .background(BookStrideTheme.forestGreen)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
+
+                    Button {
+                        onStartOrResumeSession(book)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isBookActiveTimer ? "timer" : "stopwatch")
+                            Text(isBookActiveTimer ? "Active Timer" : "Timer Only")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .BookStrideSurface(.standard, cornerRadius: 12)
+                    }
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
+                } else {
+                    Button {
+                        onStartOrResumeSession(book)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isBookActiveTimer ? "timer" : "play.fill")
+                            Text(isBookActiveTimer ? "Open Active Timer" : "Start Reading")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(BookStrideTheme.forestGreen)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: BookStrideTheme.forestGreen.opacity(0.24), radius: 6, x: 0, y: 3)
+                    }
+                    .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
                 }
-                .buttonStyle(TactileCardButtonStyle(pressedScale: 0.97))
                 
                 if book.hasAppleBooksLink {
                     Button {

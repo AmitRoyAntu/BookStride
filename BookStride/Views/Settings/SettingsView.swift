@@ -15,6 +15,7 @@ public struct SettingsView: View {
     @ObservedObject private var notificationService = NotificationService.shared
     @ObservedObject private var themeManager = StudioThemeManager.shared
     @ObservedObject private var sharedFolderService = SharedBackupFolderService.shared
+    @ObservedObject private var bookFileService = BookFileBookmarkService.shared
     
     @Query private var goals: [ReadingGoal]
     @Query private var allBooks: [Book]
@@ -50,6 +51,10 @@ public struct SettingsView: View {
     @State private var showingShareSheet: Bool = false
     @State private var showingFileImporter: Bool = false
     @State private var showingFolderPicker: Bool = false
+    @State private var showingBooksFolderPicker: Bool = false
+    @State private var discoveredFolderFiles: [DiscoveredBookFile] = []
+    @State private var isScanningBooksFolder: Bool = false
+    @State private var showingDiscoveredBooksSheet: Bool = false
     @State private var importErrorMessage: String?
     @State private var importSuccessMessage: String?
     @State private var showingAlert: Bool = false
@@ -608,6 +613,11 @@ public struct SettingsView: View {
             Divider()
                 .overlay(BookStrideTheme.borderLight)
             
+            sharedBooksFolderRow
+            
+            Divider()
+                .overlay(BookStrideTheme.borderLight)
+            
             storageOptimizerRow
             
             Divider()
@@ -885,6 +895,119 @@ public struct SettingsView: View {
             allowsMultipleSelection: false
         ) { result in
             handleFolderLinkSelection(result)
+        }
+    }
+
+    private var sharedBooksFolderRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Shared Books Folder (Zero-Copy PDF/EPUB)", systemImage: "books.vertical.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(BookStrideTheme.deepCharcoal)
+
+                    if bookFileService.isBooksFolderLinked {
+                        Text("Linked: \(bookFileService.linkedBooksFolderName ?? "Documents/MyBooks") • Reads directly without copying")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(BookStrideTheme.forestGreen)
+                    } else {
+                        Text("Link your iCloud Drive PDF/EPUB folder (e.g. Documents/MyBooks) on iPad & Mac to read with 0 MB extra storage.")
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                    }
+                }
+                Spacer()
+                Button(bookFileService.isBooksFolderLinked ? "Change" : "Link Folder") {
+                    showingBooksFolderPicker = true
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundColor(bookFileService.isBooksFolderLinked ? BookStrideTheme.forestGreen : .white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(bookFileService.isBooksFolderLinked ? BookStrideTheme.forestGreen.opacity(0.10) : BookStrideTheme.forestGreen)
+                .clipShape(Capsule())
+                .buttonStyle(.plain)
+            }
+
+            if bookFileService.isBooksFolderLinked {
+                HStack(spacing: 14) {
+                    Button {
+                        scanBooksFolderForImport()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isScanningBooksFolder {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            Text(isScanningBooksFolder ? "Scanning..." : "Scan & Import Books")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(BookStrideTheme.forestGreen)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isScanningBooksFolder)
+
+                    Spacer()
+
+                    Button("Unlink", role: .destructive) {
+                        bookFileService.unlinkBooksFolder()
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showingBooksFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            handleBooksFolderLinkSelection(result)
+        }
+        .sheet(isPresented: $showingDiscoveredBooksSheet) {
+            DiscoveredBooksFolderSheet(
+                folderName: bookFileService.linkedBooksFolderName ?? "Shared Books Folder",
+                files: discoveredFolderFiles,
+                existingFileNames: Set(allBooks.compactMap { $0.importedFileName?.lowercased() }),
+                onImportCompleted: { importedCount in
+                    if importedCount > 0 {
+                        importErrorMessage = nil
+                        importSuccessMessage = "Imported \(importedCount) book\(importedCount == 1 ? "" : "s") with zero file duplication."
+                        showingAlert = true
+                    }
+                }
+            )
+        }
+    }
+
+    private func handleBooksFolderLinkSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            do {
+                try bookFileService.linkBooksFolder(url: url)
+                importErrorMessage = nil
+                importSuccessMessage = "Linked \"\(url.lastPathComponent)\". Books inside it can open directly in BookStride's reader with 0 MB copied."
+                showingAlert = true
+            } catch {
+                importErrorMessage = "Could not link books folder: \(error.localizedDescription)"
+                showingAlert = true
+            }
+        case .failure(let error):
+            importErrorMessage = "Folder selection failed: \(error.localizedDescription)"
+            showingAlert = true
+        }
+    }
+
+    private func scanBooksFolderForImport() {
+        isScanningBooksFolder = true
+        Task {
+            let files = await bookFileService.listFilesInBooksFolderAsync()
+            isScanningBooksFolder = false
+            discoveredFolderFiles = files
+            showingDiscoveredBooksSheet = true
         }
     }
     
@@ -1244,5 +1367,216 @@ public struct SettingsView: View {
         importSuccessMessage = "Successfully imported \(package.books.count) books, \(package.sessions.count) sessions, and \(package.journalEntries.count) journal notes."
         importErrorMessage = nil
         showingAlert = true
+    }
+}
+
+private struct DiscoveredBooksFolderSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let folderName: String
+    let files: [DiscoveredBookFile]
+    let existingFileNames: Set<String>
+    let onImportCompleted: (Int) -> Void
+
+    @State private var importedNames: Set<String> = []
+    @State private var isImportingBatch: Bool = false
+    @State private var importingFileId: String? = nil
+    @State private var batchProgressText: String = ""
+    @State private var importedCount: Int = 0
+    @State private var errorMessage: String? = nil
+
+    private var allKnownNames: Set<String> {
+        existingFileNames.union(importedNames)
+    }
+
+    private var newFiles: [DiscoveredBookFile] {
+        files.filter { !allKnownNames.contains($0.fileName.lowercased()) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(BookStrideTheme.streakAmber)
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(BookStrideTheme.streakAmber.opacity(0.12))
+                }
+
+                if files.isEmpty {
+                    VStack(spacing: 12) {
+                        Spacer()
+                        Image(systemName: "folder.badge.questionmark")
+                            .font(.system(size: 40))
+                            .foregroundColor(BookStrideTheme.mutedSlate.opacity(0.6))
+                        Text("No PDFs or EPUBs Found")
+                            .font(.headline)
+                        Text("Place downloaded PDF or EPUB files inside \"\(folderName)\" in Files / Finder, then scan again.")
+                            .font(.subheadline)
+                            .foregroundColor(BookStrideTheme.mutedSlate)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Spacer()
+                    }
+                } else {
+                    List {
+                        Section {
+                            ForEach(files) { file in
+                                let alreadyAdded = allKnownNames.contains(file.fileName.lowercased())
+                                HStack(spacing: 12) {
+                                    Image(systemName: file.format.iconName)
+                                        .font(.title3)
+                                        .foregroundColor(alreadyAdded ? BookStrideTheme.forestGreen : BookStrideTheme.mutedSlate)
+                                        .frame(width: 28)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(file.fileName)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundColor(BookStrideTheme.deepCharcoal)
+                                            .lineLimit(2)
+                                        HStack(spacing: 6) {
+                                            Text(file.format.displayName)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(BookStrideTheme.forestGreen)
+                                            if file.fileSizeBytes > 0 {
+                                                Text("• \(CoverImageOptimizer.formatByteCount(file.fileSizeBytes))")
+                                                    .font(.caption2)
+                                                    .foregroundColor(BookStrideTheme.mutedSlate)
+                                            }
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    if alreadyAdded {
+                                        Label("In Library", systemImage: "checkmark.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(BookStrideTheme.forestGreen)
+                                    } else if importingFileId == file.id {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Button("Import") {
+                                            importSingleFile(file)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(BookStrideTheme.forestGreen)
+                                        .clipShape(Capsule())
+                                        .buttonStyle(.plain)
+                                        .disabled(isImportingBatch)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        } header: {
+                            Text("\(files.count) Files Found in \(folderName)")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Discover Folder Books")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        onImportCompleted(importedCount)
+                        dismiss()
+                    }
+                    .disabled(isImportingBatch)
+                }
+                if !newFiles.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(isImportingBatch ? batchProgressText : "Import All New (\(newFiles.count))") {
+                            importAllNewFiles()
+                        }
+                        .disabled(isImportingBatch)
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 460)
+        #endif
+    }
+
+    private func importSingleFile(_ file: DiscoveredBookFile) {
+        importingFileId = file.id
+        errorMessage = nil
+        Task {
+            do {
+                let metadata = try await BookFileBookmarkService.shared.extractMetadataForDiscoveredFileAsync(file)
+                persistDiscoveredMetadata(metadata)
+                importedNames.insert(file.fileName.lowercased())
+                importedCount += 1
+            } catch {
+                errorMessage = "Could not import \"\(file.fileName)\": \(error.localizedDescription)"
+            }
+            importingFileId = nil
+        }
+    }
+
+    private func importAllNewFiles() {
+        let queue = newFiles
+        guard !queue.isEmpty else { return }
+        isImportingBatch = true
+        errorMessage = nil
+        Task {
+            for (index, file) in queue.enumerated() {
+                batchProgressText = "\(index + 1)/\(queue.count)..."
+                importingFileId = file.id
+                do {
+                    let metadata = try await BookFileBookmarkService.shared.extractMetadataForDiscoveredFileAsync(file)
+                    persistDiscoveredMetadata(metadata)
+                    importedNames.insert(file.fileName.lowercased())
+                    importedCount += 1
+                } catch {
+                    errorMessage = "Skipped \"\(file.fileName)\": \(error.localizedDescription)"
+                }
+            }
+            importingFileId = nil
+            isImportingBatch = false
+            batchProgressText = ""
+            if importedCount > 0 {
+                IncomingShareProcessor.refreshBookCache(in: modelContext)
+                SwiftDataBackupCoordinator.performAutoBackup(in: modelContext)
+            }
+        }
+    }
+
+    private func persistDiscoveredMetadata(_ metadata: ExtractedBookMetadata) {
+        let palette = Array(BookStrideTheme.bookCoverColors.keys).sorted()
+        let colorKey = palette.isEmpty ? "forest" : palette[abs(metadata.title.hashValue) % palette.count]
+        let newBook = Book(
+            title: metadata.title,
+            author: metadata.author,
+            coverImageData: metadata.coverImageData,
+            coverColorHex: colorKey,
+            coverIcon: metadata.format.iconName,
+            totalPages: metadata.totalPages,
+            currentPage: 0,
+            status: .wantToRead,
+            bookDescription: metadata.bookDescription,
+            appleBooksURL: metadata.appleBooksURL,
+            importedFileName: metadata.fileName,
+            sourceFormat: metadata.format
+        )
+        modelContext.insert(newBook)
+        try? modelContext.save()
+        if let bookmark = metadata.sourceBookmarkData {
+            BookFileBookmarkService.shared.saveBookmarkData(bookmark, for: newBook.id)
+        }
+        IncomingShareProcessor.refreshBookCache(in: modelContext)
     }
 }

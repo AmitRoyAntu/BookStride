@@ -28,6 +28,7 @@ public final class Book {
     public var sourceFormatRawValue: String? = BookSourceFormat.manual.rawValue
     public var queueOrder: Int?
     public var tagsRawValue: String?
+    public var bookmarkedPagesRaw: String?
     public var createdAt: Date = Date()
     public var updatedAt: Date = Date()
     
@@ -56,6 +57,7 @@ public final class Book {
         sourceFormat: BookSourceFormat = .manual,
         queueOrder: Int? = nil,
         tags: [BookTag] = [],
+        bookmarkedPages: [Int] = [],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -77,8 +79,44 @@ public final class Book {
         self.sourceFormatRawValue = sourceFormat.rawValue
         self.queueOrder = queueOrder
         self.tagsRawValue = BookTag.encodeList(tags)
+        self.bookmarkedPagesRaw = Self.encodePageList(bookmarkedPages)
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+    
+    public var bookmarkedPages: [Int] {
+        get { Self.decodePageList(from: bookmarkedPagesRaw) }
+        set { bookmarkedPagesRaw = Self.encodePageList(newValue) }
+    }
+    
+    public func isPageBookmarked(_ page: Int) -> Bool {
+        bookmarkedPages.contains(page)
+    }
+    
+    public func toggleBookmark(forPage page: Int) {
+        guard page > 0 else { return }
+        var pages = bookmarkedPages
+        if let idx = pages.firstIndex(of: page) {
+            pages.remove(at: idx)
+        } else {
+            pages.append(page)
+        }
+        bookmarkedPages = pages
+        updatedAt = Date()
+    }
+    
+    public static func decodePageList(from raw: String?) -> [Int] {
+        guard let raw, !raw.isEmpty else { return [] }
+        return Set(
+            raw.split(separator: ",")
+                .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                .filter { $0 > 0 }
+        ).sorted()
+    }
+    
+    public static func encodePageList(_ pages: [Int]) -> String? {
+        let valid = Set(pages.filter { $0 > 0 }).sorted()
+        return valid.isEmpty ? nil : valid.map(String.init).joined(separator: ",")
     }
     
     public var tags: [BookTag] {

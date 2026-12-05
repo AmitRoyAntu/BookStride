@@ -26,6 +26,7 @@ public struct BookDTO: Codable, Identifiable, Equatable, Sendable {
     public var sourceFormat: String?
     public var queueOrder: Int?
     public var tagsRawValue: String?
+    public var bookmarkedPagesRaw: String?
     public var createdAt: Date
     public var updatedAt: Date
     
@@ -48,6 +49,7 @@ public struct BookDTO: Codable, Identifiable, Equatable, Sendable {
         sourceFormat: String? = "manual",
         queueOrder: Int? = nil,
         tagsRawValue: String? = nil,
+        bookmarkedPagesRaw: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -69,6 +71,7 @@ public struct BookDTO: Codable, Identifiable, Equatable, Sendable {
         self.sourceFormat = sourceFormat
         self.queueOrder = queueOrder
         self.tagsRawValue = tagsRawValue
+        self.bookmarkedPagesRaw = bookmarkedPagesRaw
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -93,6 +96,7 @@ public struct BookDTO: Codable, Identifiable, Equatable, Sendable {
         self.sourceFormat = try container.decodeIfPresent(String.self, forKey: .sourceFormat) ?? "manual"
         self.queueOrder = try container.decodeIfPresent(Int.self, forKey: .queueOrder)
         self.tagsRawValue = try container.decodeIfPresent(String.self, forKey: .tagsRawValue)
+        self.bookmarkedPagesRaw = try container.decodeIfPresent(String.self, forKey: .bookmarkedPagesRaw)
         self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
